@@ -1,3 +1,4 @@
+import { PAGE_FADE_MS } from '../common/PageTransition';
 import { showClashToast } from '../common/ClashPopup';
 // ConnectionsPage：连接管理 + 网络诊断。
 //
@@ -42,6 +43,7 @@ interface DiagCheck {
 
 @Component
 export struct ConnectionsPage {
+  @Prop pageOpacity: number = 1;
   private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
   private readonly refreshIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.arrow_clockwise'));
   private client: ClashClient = ClashClient.getInstance();
@@ -242,7 +244,6 @@ export struct ConnectionsPage {
   async previewReport(): Promise<void> {
     if (this.reportBuilding) return;
     this.reportBuilding = true;
-    this.reportPreview = '';
     try {
       let appVersion = '';
       try {
@@ -256,10 +257,16 @@ export struct ConnectionsPage {
       const snapshot = diagnosticSnapshot({ appVersion, vpnActive: active,
         coreConnected: this.client.getState() === ClashClientState.Connected,
         connectionCount: this.items.length, uploadBytes: up, downloadBytes: down, stale: this.stale });
-      if (this.pageShown && this.appForeground) this.reportPreview = snapshot;
+      if (this.pageShown && this.appForeground) this.setReportPreview(snapshot);
     } finally {
       this.reportBuilding = false;
     }
+  }
+
+  private setReportPreview(text: string): void {
+    this.getUIContext().animateTo({ duration: PAGE_FADE_MS, curve: Curve.EaseInOut }, () => {
+      this.reportPreview = text;
+    });
   }
 
   async copyReport(): Promise<void> {
@@ -413,6 +420,7 @@ export struct ConnectionsPage {
       isEnabled: this.kernelConnected,
       action: () => { this.refreshManually(); }
     }])
+    .opacity(this.pageOpacity)
     .hideBackButton(false)
     .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
   }
@@ -452,20 +460,23 @@ export struct ConnectionsPage {
           .onClick(() => this.previewReport())
       }.width('100%')
       if (this.reportPreview.length > 0) {
-        Text($r('app.string.experience_preview_hint')).fontSize(11).fontColor($r('sys.color.font_secondary')).width('100%')
-        Text(this.reportPreview).fontSize(12).copyOption(CopyOptions.None).width('100%')
-        Row({ space: 8 }) {
-          Button($r('app.string.diag_copy_report')).layoutWeight(1).constraintSize({ minHeight: 44 })
-            .onClick(() => { this.copyReport(); })
-          Button($r('app.string.experience_share')).id('diagnosticShare').layoutWeight(1).constraintSize({ minHeight: 44 })
-            .onClick(() => { this.shareReport(); })
-          Button($r('app.string.experience_close_preview')).layoutWeight(1).constraintSize({ minHeight: 44 })
-            .onClick(() => { this.reportPreview = ''; })
-        }.width('100%')
+        Column({ space: 8 }) {
+          Text($r('app.string.experience_preview_hint')).fontSize(11).fontColor($r('sys.color.font_secondary')).width('100%')
+          Text(this.reportPreview).fontSize(12).copyOption(CopyOptions.None).width('100%')
+          Row({ space: 8 }) {
+            Button($r('app.string.diag_copy_report')).layoutWeight(1).constraintSize({ minHeight: 44 })
+              .onClick(() => { this.copyReport(); })
+            Button($r('app.string.experience_share')).id('diagnosticShare').layoutWeight(1).constraintSize({ minHeight: 44 })
+              .onClick(() => { this.shareReport(); })
+            Button($r('app.string.experience_close_preview')).layoutWeight(1).constraintSize({ minHeight: 44 })
+              .enabled(!this.reportBuilding)
+              .onClick(() => { this.setReportPreview(''); })
+          }.width('100%')
+        }.width('100%').transition(TransitionEffect.OPACITY)
       }
     }
     .padding(12).width('100%')
-    .backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
+    .backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10).clip(true)
   }
 
   @Builder
