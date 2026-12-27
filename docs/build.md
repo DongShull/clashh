@@ -4,7 +4,7 @@
 
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
-> 项目只发布源码，不提供预编译 HAP 或内核文件。请按[内核版本与补丁](../kernel/README.md)中的说明构建，不使用来源不明的旧二进制文件。
+> [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 如需自行编译，请先查看[内核版本与补丁](../kernel/README.md)。
 >
 > 需要命令行构建、复用已配置签名、安装与真机校验时，见[从 0 到真机自动安装](guide/zero-to-device-install.md)。
 

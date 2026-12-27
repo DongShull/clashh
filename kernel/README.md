@@ -10,7 +10,7 @@
 | 历史测试包内核（versionCode 1000009） | 预编译的 ClashBox core（Go module `core`，commit `a32f039`），本仓库无其源码，也无法复现 | 否 |
 
 公开源码构建不能复现旧的第三方预编译内核；对应源码与许可说明见 [NOTICE.md](../NOTICE.md)。
-本仓库只发布源码，不分发上述任何一种编译产物。
+[GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供未签名开发者构建和对应内核源码。不单独分发历史测试包内核。
 
 ## 目录与生成物
 

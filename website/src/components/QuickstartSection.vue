@@ -22,7 +22,7 @@ const steps = [
     short: '准备电脑',
     icon: 'download',
     title: '在电脑上装好 DevEco Studio',
-    desc: '目前 ClashH 只发布源码，需要在电脑上从源码构建并签名。先到华为开发者官网下载并安装 DevEco Studio（免费），这是把 ClashH 装进鸿蒙手机要用的官方工具。',
+    desc: '这里介绍从源码构建和签名的方法。先到华为开发者官网下载并安装 DevEco Studio（免费），这是把 ClashH 装进鸿蒙手机要用的官方工具。',
     need: '一台电脑 + DevEco Studio',
     items: [
       'Windows 或 macOS 电脑，留出足够磁盘空间',
@@ -46,7 +46,7 @@ const steps = [
       { label: '打开 GitHub 仓库', href: REPO_URL, primary: true },
       { label: '查看安装指南', href: DOCS.build },
     ],
-    note: '仓库里只有源码和文档，没有可以直接点开安装的成品。',
+    note: 'Release 中的 HAP 未签名，不能直接安装。',
   },
   {
     id: 'connect',
@@ -103,7 +103,7 @@ function onStepKeydown(event, index) {
           <p class="kicker">怎么安装</p>
           <h2 id="quickstart-title" class="section-title">四步，把它装进手机。</h2>
           <p class="section-lead">
-            目前 ClashH 只发布源码，不提供预编译安装包。准备好鸿蒙设备、自备配置和电脑后，按仓库指南完成构建、签名与安装。
+            ClashH 提供源码和未签名构建。准备好鸿蒙设备、自备配置和电脑后，按仓库指南完成构建、签名与安装。
           </p>
           <ul class="quickstart__req" aria-label="安装前需要准备">
             <li v-for="item in requirements" :key="item">{{ item }}</li>
