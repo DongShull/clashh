@@ -51,6 +51,8 @@ cd proxy_core/src/flclash
 
 ## 构建
 
+当前源码使用 [ohos-go v1.26.5-beta1](https://github.com/star4277/ohos-go/tree/19667c7abfc332f848b5bd1f293e4aeb0e9991a9)，提交 `19667c7abfc332f848b5bd1f293e4aeb0e9991a9`。这是社区移植的预发布工具链，已发布的历史安装包沿用原有构建记录。按[从零构建](../docs/guide/zero-to-device-install.md)准备。Go 1.26 不允许直接覆盖模块缓存内文件，脚本在独立临时 vendor 副本上应用 overlay，使用 `-trimpath -buildvcs=false`，完成后清理副本。
+
 前置条件：DevEco Studio（API 26 / 26.0.0 SDK 与 NDK）、go-ohos 工具链。完整环境与排错见
 [docs/build.md](../docs/build.md)。
 
@@ -66,7 +68,7 @@ export GO_OHOS=/path/to/go-ohos
 
 | 参数 | 值 |
 | --- | --- |
-| GOOS / GOARCH | `linux` / `arm64` |
+| GOOS / GOARCH | `openharmony` / `arm64` |
 | CGO | `CGO_ENABLED=1`，CC 为 OHOS clang（`--target=aarch64-linux-ohos` + sysroot） |
 | 构建模式 | `-buildmode=c-shared` |
 | 构建标签 | `-tags "ohos with_gvisor"` |
@@ -119,7 +121,7 @@ mihomo 采用 GPL-3.0，其源码与补丁随本仓库/源码包提供。ClashBo
 桌面端日志环形缓冲 / Provider 更新依赖本分支新的 NAPI 接口（`drainLogs`、`updateProvider` 等）。
 旧版预编译库不能作为该分支的发布输入。Go 工具链复现基线为
 `https://github.com/star4277/ohos-go.git` 的提交
-`4cc311343032838945172eb0611f2abaf776aea0`（Go 1.24.5），
+`19667c7abfc332f848b5bd1f293e4aeb0e9991a9`（Go 1.26.5 beta1），
 mihomo 使用 `kernel/upstream.sh` 固定提交与补丁；NDK 使用 HarmonyOS API 26。
 先按上述初始化及构建步骤使用固定工具链，从当前检出源码构建，再执行：
 

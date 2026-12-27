@@ -21,11 +21,11 @@ SO_REL = "proxy_core/libs/arm64-v8a/libflclash.so"
 MANIFEST_REL = "proxy_core/libs/arm64-v8a/libflclash.build.json"
 
 # Go toolchain identity comes from kernel/README.md. `go version -m` exposes the
-# go1.24.5 release, not the toolchain repository commit; the exact binary digest
+# go1.26.5 release, not the toolchain repository commit; the exact binary digest
 # below is the reviewed bridge between the two declarations.
 PINNED_GO_TOOLCHAIN_REPO = "https://github.com/star4277/ohos-go.git"
-PINNED_GO_TOOLCHAIN_COMMIT = "4cc311343032838945172eb0611f2abaf776aea0"
-PINNED_GO_TOOLCHAIN_VERSION = "go1.24.5"
+PINNED_GO_TOOLCHAIN_COMMIT = "19667c7abfc332f848b5bd1f293e4aeb0e9991a9"
+PINNED_GO_TOOLCHAIN_VERSION = "go1.26.5"
 
 # Native source contents and ELF are independently pinned by SHA-256.
 # No private branch history is required for a clean squash merge.
@@ -33,13 +33,13 @@ PINNED_GO_TOOLCHAIN_VERSION = "go1.24.5"
 PINNED_INPUTS = {
     "kernel/patches/0001-request-notify.patch": "e3d714c8a20a51c826ba0322547365fbef873ac88c56a6ca8381e093497426de",
     "kernel/upstream.sh": "2973874e9ea9443af52238187851e25742f0e85bbc99de6264484a7ac06c38c3",
-    "proxy_core/src/flclash/build.sh": "69b1d1769b62dde26b86955ed950ab2a119a17b37af7aecb6d450b0ed4e10824",
+    "proxy_core/src/flclash/build.sh": "30b3510afb47d017ef64f178af536cee1eab456c4da60aeb3b6597dbe5597549",
     "proxy_core/src/flclash/common.go": "101d95d703116537cbcba31234646fb9f09df5a9838f58ceaa49e15e66f2b547",
     "proxy_core/src/flclash/constant.go": "1944ba59d201c825d208cf3f923501923ee97378731c226fff1ffe2946feb42f",
     "proxy_core/src/flclash/dns_settings.go": "46d6af279e82e066260c03ce881d32e37816f9a93c2b5bd732e0f1fe4138578d",
     "proxy_core/src/flclash/fd_waiter.go": "6725c79fbdbe70ffa3e703dde8ce69a5cdb60c6ae5dbf7d9e2e8fc3b887d12da",
-    "proxy_core/src/flclash/go.mod": "4374dbce3918545e9b798ca31670dc325e38777ed7e2537c3e7a653dc9ee8c2f",
-    "proxy_core/src/flclash/go.sum": "f168aa31aed75ea328170732c9371473d273fcc7960e804c6fc6c38ccb8f6134",
+    "proxy_core/src/flclash/go.mod": "7f14ab3f73512331fff3f584ac280d9455da0898a67cc58e1fbaa34ec88cbfd5",
+    "proxy_core/src/flclash/go.sum": "244cc07e7823fc7d0b87023d9794e95c61d4a97d96d5e38b148e90ac4ca35d16",
     "proxy_core/src/flclash/hub.go": "711290695709f290b89ea70e231241d96fae3ab9149851548d81e0ee77d19fe5",
     "proxy_core/src/flclash/init_core.sh": "b38bf7053e77d61f1ff5197a3626f6d0e1b0634d83a825afdb14b0a2f707d16b",
     "proxy_core/src/flclash/ipc.go": "42239aa431a1d4b4a2937af90370238b93c86b8f4b9ab0f773322820abb49562",
@@ -64,7 +64,7 @@ PINNED_INPUTS = {
     "proxy_core/src/flclash/tunprobe/dial_error.go": "d5d5408158a30a5d42a56d726837a7f315a44593240066a81d1af6e52dd6fad5",
     "proxy_core/src/flclash/tunprobe/dns.go": "ca687fcaa2217047712dafcd7e166f28437ea897e0bf4b9b3d2ed33fb385fd54"
 }
-PINNED_BINARY_SHA256 = "bbd32f0ab894f2a3cc2b475ae2a615c48a38682c6b13b4e01febbe17e97a3d80"
+PINNED_BINARY_SHA256 = "74b5b0698cf0fa5d67599224af0df0d92fdf40ae6fdc4f50380865fdc5906aea"
 
 INPUT_ROOTS = ("proxy_core/src/flclash", "kernel")
 # Explicit build-input rule: Go/embedded CGO sources and build recipes/manifests.

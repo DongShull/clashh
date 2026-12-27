@@ -20,7 +20,7 @@ function shellQuote(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-function buildInfo(version = 'go1.24.5') {
+function buildInfo(version = 'go1.26.5') {
   return [
     'proxy_core/libs/arm64-v8a/libflclash.so: ' + version,
     '\tpath\tclashh/core',
@@ -163,7 +163,7 @@ test('actual repository passes the read-only native provenance gate without rewr
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   assert.equal(manifest.schema, 1);
   assert.equal(manifest.sha256, result.stdout.trim().split(': ')[1]);
-  assert.match(manifest.go_source_revision, /^4cc311343032838945172eb0611f2abaf776aea0$/);
+  assert.match(manifest.go_source_revision, /^19667c7abfc332f848b5bd1f293e4aeb0e9991a9$/);
 });
 
 test('record only materialises a missing receipt matching reviewed pins and is idempotent/non-writing afterwards', t => {
@@ -173,7 +173,7 @@ test('record only materialises a missing receipt matching reviewed pins and is i
   const recorded = recordFixture(f);
   const manifest = JSON.parse(recorded);
   assert.equal(manifest.schema, 1);
-  assert.equal(manifest.go_source_revision, '4cc311343032838945172eb0611f2abaf776aea0');
+  assert.equal(manifest.go_source_revision, '19667c7abfc332f848b5bd1f293e4aeb0e9991a9');
   assert.equal(manifest.sha256, sha256(f.binary));
   assert.ok(manifest.inputs['proxy_core/src/flclash/main_cgo.go']);
   assert.ok(manifest.inputs['proxy_core/src/flclash/test_ohos_tun_overlay.py']);
@@ -281,9 +281,9 @@ test('binary bytes and embedded build metadata are pinned: record cannot bless a
   expectFailure(f.invoke(), /provenance missing/);
 
   writeFileSync(f.infoPath, buildInfo('go1.24.6'));
-  expectFailure(f.invoke(['--record']), /toolchain go1\.24\.6 != pinned go1\.24\.5/);
+  expectFailure(f.invoke(['--record']), /toolchain go1\.24\.6 != pinned go1\.26\.5/);
   assert.equal(existsSync(f.manifestPath), false);
-  expectFailure(f.invoke(), /toolchain go1\.24\.6 != pinned go1\.24\.5/);
+  expectFailure(f.invoke(), /toolchain go1\.24\.6 != pinned go1\.26\.5/);
   writeFileSync(f.infoPath, buildInfo().replace('GOARCH=arm64', 'GOARCH=amd64'));
   expectFailure(f.invoke(['--record']), /build setting GOARCH=amd64 != pinned arm64/);
   assert.equal(existsSync(f.manifestPath), false);

@@ -16,12 +16,12 @@
 | [DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio/) | 支持 API 26 的版本 | 提供 HarmonyOS SDK、NDK 与 hvigor |
 | HarmonyOS SDK | `compatibleSdkVersion 6.1.0(23)`、`targetSdkVersion 26.0.0` | 见 `build-profile.example.json5` |
 | HarmonyOS NDK | 随 DevEco 提供 | 提供 OHOS clang、sysroot 与 libc |
-| go-ohos | OpenHarmony SIG Go 工具链（Go 1.24.5，见内核 README 固定提交） | 需能以 `go-ohos` 命令调用；支持 arm64 |
+| go-ohos | 社区移植版 v1.26.5-beta1，见[构建步骤](guide/zero-to-device-install.md) | 支持 openharmony/arm64 |
 | Git | 任意较新版本 | 初始化内核时需要访问 GitHub |
 | Python | Python 3 | 生成鸿蒙 TUN 编译时的依赖 overlay |
 | 测试设备 | HarmonyOS 7 API 26 ARM64 PC / 2in1（模拟器可用于界面及本地代理） | 物理设备验收仍必需；模拟器不证明真实 TUN 路由 |
 
-go-ohos 的获取与安装以 OpenHarmony SIG Go 发布说明为准。遇到工具链兼容问题，请与构建脚本要求核对。
+Go 模块最低版本为 1.25，宿主 CI 使用 1.26.x。鸿蒙构建使用[指定的工具链源码](../kernel/README.md)，请勿复用旧版预编译库。
 
 ## 2. 获取源码并初始化内核
 
@@ -67,7 +67,7 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 
 | 参数 | 值 |
 | --- | --- |
-| `GOOS` / `GOARCH` | `linux` / `arm64` |
+| `GOOS` / `GOARCH` | `openharmony` / `arm64` |
 | `CGO_ENABLED` | `1` |
 | CC | OHOS clang，`--target=aarch64-linux-ohos`，sysroot 指向 NDK |
 | 构建模式 | `-buildmode=c-shared` |
@@ -77,10 +77,10 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 
 说明：
 
-- 这里使用 `GOOS=linux` 交叉编译到鸿蒙（内核以 Linux ABI 运行），由 go-ohos 工具链与 OHOS NDK
+- 这里使用 `GOOS=openharmony` 交叉编译到鸿蒙，由 go-ohos 工具链与 OHOS NDK
   提供目标平台的 C 运行时；标准 Go 的 `linux/arm64` 配置不能直接替代。
 - `with_gvisor` 启用 gvisor 网络栈，`ohos` 启用应用侧鸿蒙适配；二者需同时存在。
-- 构建脚本用临时 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
+- 构建脚本先将锁定依赖导入临时 vendor 目录，再用 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
 - 构建成功后请按下一节核对实际内核产物。
 
 从仓库根目录运行（仅对当前源码重新构建的产物记录）：
@@ -104,7 +104,7 @@ go version -m "$SO"                 # 查看 Go 构建元数据
 nm -D --defined-only "$SO" | grep InitializeModule
 ```
 
-`go version -m` 中应能核对：主模块为 `clashh/core`、`GOOS=linux`、`GOARCH=arm64`、
+`go version -m` 中应能核对：主模块为 `clashh/core`、`GOOS=openharmony`、`GOARCH=arm64`、
 `-buildmode=c-shared`、构建标签包含 `ohos` 与 `with_gvisor`，以及 mihomo 相关依赖的版本。
 `InitializeModule` 是 Go 侧注册给 ArkTS 的入口；`startListener`、`stopListener`、
 `startTun` 等方法名在 JS 入口注册，通常不是 ELF 动态符号，不要仅凭 `nm` 判断契约是否齐全。

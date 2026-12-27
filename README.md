@@ -24,11 +24,14 @@
   <a href="#手机与平板端">手机与平板</a> ·
   <a href="#鸿蒙电脑端">鸿蒙电脑</a> ·
   <a href="docs/guide/user-guide.md">电脑使用指南</a> ·
+  <a href="https://clashh.yopu.dev/#desktop">官网电脑邀测</a> ·
   <a href="docs/build.md">安装与构建</a> ·
   <a href="docs/release-notes/">更新记录</a> ·
   <a href="https://github.com/LanceC417/clashh/releases/tag/v0.2.1">预览下载（开发者）</a> ·
   <a href="https://github.com/LanceC417/clashh/issues">反馈建议</a>
 </p>
+
+**构建提示**　当前分支已升级 Go 依赖并采用鸿蒙 Go 1.26.5 beta1。已发布的 v0.3.1 与 v0.2.1 不含本轮更新。测试最新修复请按[当前分支构建指南](docs/build.md)自行编译和签名。
 
 ## 关于 ClashH
 

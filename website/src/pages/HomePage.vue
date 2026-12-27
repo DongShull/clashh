@@ -1,5 +1,6 @@
 <script setup>
 import SiteNav from '../components/SiteNav.vue';
+import DesktopSection from '../components/DesktopSection.vue';
 import HeroSection from '../components/HeroSection.vue';
 import HighlightsSection from '../components/HighlightsSection.vue';
 import FeatureSection from '../components/FeatureSection.vue';
@@ -14,6 +15,7 @@ import SiteFooter from '../components/SiteFooter.vue';
   <SiteNav />
   <main id="main">
     <HeroSection />
+    <DesktopSection />
     <HighlightsSection />
     <FeatureSection />
     <ArchitectureSection />
