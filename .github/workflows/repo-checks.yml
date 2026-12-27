@@ -58,7 +58,9 @@ jobs:
           # 宿主测试调用 Node 的 stripTypeScriptTypes 来加载实际 ArkTS 逻辑。
           node-version: '24'
 
-      - name: Run tool tests
+      - name: Run host tests on a source-only checkout
+        env:
+          CLASHH_CI_SOURCE_ONLY: '1'
         run: node --test tools/*.test.mjs scripts/privacy-policy.test.mjs
 
   go-tests:

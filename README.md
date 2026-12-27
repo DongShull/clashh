@@ -326,6 +326,8 @@ python3 scripts/check-desktop-native-artifact.py
 
 当前源码已通过宿主自动化回归和签名 Debug HAP 构建，模拟器验证了桌面 UI、本地 HTTP/SOCKS5 代理、内核资源更新、日志、流量账本等部分功能。真实 PC 的系统 VPN、IPv4 路由以及未开放的 IPv6 边界、窗口/状态栏/快捷键、后台与网络切换、文件授权及备份恢复仍需测试。除桌面真机外，合并前还需要手机/平板回归。完整验收清单见 [桌面使用与测试指南](docs/guide/user-guide.md#真机验收清单)。
 
+GitHub 的源码检查会核对原生输入摘要，并确认缺少二进制时校验器会拒绝生成记录。只有原生库与记录均缺失时，源码作业会明确跳过实物验证。打包前需在本地准备已核验的原始库和构建记录，再运行下方完整检查。不能用 HAP 中的打包产物替代原始库。
+
 ```bash
 # Node.js 24
 node --test tools/*.test.mjs scripts/privacy-policy.test.mjs

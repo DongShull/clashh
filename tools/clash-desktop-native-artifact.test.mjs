@@ -132,7 +132,22 @@ function recordFixture(f) {
   return readFileSync(f.manifestPath, 'utf8');
 }
 
-test('actual repository passes the read-only native provenance gate without rewriting its receipt', () => {
+// Only the hosted source job opts in. A partial local build must still fail.
+const sourceCheckout = process.env.CLASHH_CI_SOURCE_ONLY === '1' &&
+  !existsSync(REAL_BINARY) && !existsSync(REAL_MANIFEST);
+
+if (sourceCheckout) {
+  test('source checkout matches the reviewed inputs and rejects a missing native binary', () => {
+    // --record checks the input hashes before inspecting the absent binary.
+    const result = spawnSync(PYTHON, ['-B', REAL_SCRIPT, '--record'], { cwd: REPO, encoding: 'utf8' });
+    expectFailure(result, /libflclash\.so missing: build the pinned source/);
+    assert.equal(existsSync(REAL_MANIFEST), false);
+  });
+}
+
+test('actual repository passes the read-only native provenance gate without rewriting its receipt', {
+  skip: sourceCheckout && 'Requires the reviewed pre-packaging library and its local receipt'
+}, () => {
   const beforeManifest = statSync(REAL_MANIFEST, { bigint: true });
   const beforeBinary = statSync(REAL_BINARY, { bigint: true });
   const manifestBytes = readFileSync(REAL_MANIFEST);
