@@ -7,12 +7,12 @@
 # 便于对照回溯；源码与 Go module 不同，产物不能与历史二进制字节一致，也无法复现它：
 #   GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1
 #   -buildmode=c-shared -tags "ohos with_gvisor" -gcflags="all=-N -l"
-#   不裁剪符号（-trimpath / -s -w 均不添加），CGO 使用 OHOS NDK clang 与 sysroot。
+#   使用 -trimpath 和 -buildvcs=false 去除本机路径和工作区状态，保留调试符号。CGO 使用 OHOS NDK clang 与 sysroot。
 #
 # 前置条件：
 #   1. DevEco Studio 自带的 OHOS NDK（含 sysroot 与 clang 工具链）
 #      OHOS_NATIVE_HOME=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native
-#   2. OpenHarmony SIG Go 工具链（go-ohos，当前仅支持 arm64）
+#   2. 项目锁定的鸿蒙 Go 移植版（go-ohos，当前仅支持 arm64）
 #      GO_OHOS=/path/to/go-ohos/bin/go
 #   4. Python 3（生成只用于 OHOS 构建的依赖 overlay，不修改 Go 模块缓存）
 #   3. 内核源码 core/（执行 ./init_core.sh 初始化，版本见 kernel/upstream.sh）
@@ -53,7 +53,7 @@ if [ ! -x "$TOOLCHAIN/bin/clang" ]; then
   exit 1
 fi
 if [ "$ARCH" != "arm64" ]; then
-  echo "错误：当前 OpenHarmony SIG Go 工具链仅支持 arm64" >&2
+  echo "错误：当前 项目锁定的鸿蒙 Go 移植版仅支持 arm64" >&2
   exit 1
 fi
 if [ ! -e "$CORE_DIR" ] && [ ! -L "$CORE_DIR" ]; then
@@ -80,13 +80,23 @@ cd "$SCRIPT_DIR"
 # change the module cache, external dependency lockfiles or system permissions.
 OVERLAY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/clashh-ohos-tun.XXXXXX")"
 trap 'rm -rf -- "$OVERLAY_DIR"' EXIT
-GVisorDir="$("$GO_OHOS" list -m -f '{{.Dir}}' github.com/metacubex/gvisor)"
-SingTunDir="$("$GO_OHOS" list -m -f '{{.Dir}}' github.com/metacubex/sing-tun)"
-MihomoDir="$("$GO_OHOS" list -m -f '{{.Dir}}' github.com/metacubex/mihomo)"
-python3 "$SCRIPT_DIR/prepare_ohos_tun_overlay.py" "$GVisorDir" "$SingTunDir" "$OVERLAY_DIR" "$MihomoDir"
+# Go 1.26 rejects overlay replacements under GOMODCACHE. Stage a private
+# vendor tree from the locked module graph, leaving the checkout untouched.
+export GOWORK=off GOTOOLCHAIN=local
+if [[ "$("$GO_OHOS" env GOVERSION)" != go1.26.5 ]]; then
+  echo "请使用 kernel/README.md 锁定的鸿蒙 Go 1.26.5 工具链" >&2
+  exit 1
+fi
+"$GO_OHOS" mod vendor -o "$OVERLAY_DIR/vendor"
+cp go.mod go.sum ./*.go "$OVERLAY_DIR/"
+cp -R state tun tunprobe "$OVERLAY_DIR/"
+cd "$OVERLAY_DIR"
+META="$OVERLAY_DIR/vendor/github.com/metacubex"
+mkdir "$OVERLAY_DIR/overlay"
+python3 "$SCRIPT_DIR/prepare_ohos_tun_overlay.py" "$META/gvisor" "$META/sing-tun" "$OVERLAY_DIR/overlay" "$META/mihomo"
 
 # -tags "ohos with_gvisor" 与发行版预编译内核一致；-gcflags 亦保持一致以便对照回溯。
-"$GO_OHOS" build -overlay "$OVERLAY_DIR/overlay.json" -buildmode c-shared \
+"$GO_OHOS" build -trimpath -buildvcs=false -mod=vendor -overlay "$OVERLAY_DIR/overlay/overlay.json" -buildmode c-shared \
   -tags "ohos with_gvisor" \
   -gcflags "all=-N -l" \
   -ldflags "-X main.Version=$CORE_VERSION" \

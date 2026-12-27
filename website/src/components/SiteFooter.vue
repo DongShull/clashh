@@ -1,12 +1,13 @@
 <script setup>
 import AppIcon from './AppIcon.vue';
-import { DOCS, REPO_URL } from '../data/content.js';
+import { DESKTOP, DOCS, REPO_URL } from '../data/content.js';
 
 const columns = [
   {
     title: '项目',
     links: [
       { label: '源码仓库', href: REPO_URL },
+      { label: '电脑预览与测试清单', href: DESKTOP.guide },
       { label: '更新说明', href: DOCS.release },
       { label: '内核版本与补丁', href: DOCS.kernel },
     ],

@@ -15,8 +15,8 @@ const boundaries = [
   },
   {
     label: '设备要求',
-    title: 'HarmonyOS 6.1 及以上的 ARM64 真机',
-    text: '兼容 API 23 及以上，targetSdk 为 26.0.0。VPN / TUN 需要真机调试签名和系统授权，模拟器无法验证 VPN 行为。',
+    title: '请按设备核对系统版本',
+    text: '手机和平板需 HarmonyOS 6.1（API 23）及以上，电脑邀测面向 HarmonyOS 7（API 26）的 ARM64 设备。VPN / TUN 需真机和系统授权。',
   },
   {
     label: '功能支持',
@@ -48,7 +48,7 @@ const boundaries = [
               源码与构建产物
             </span>
             <h3>选择对应设备的版本</h3>
-            <p>查看各版本的源码、构建产物和校验清单。也可以按构建指南在本地编译内核和应用。</p>
+            <p>已发布的安装包不包含最新的内核依赖更新。建议开发者从对应分支构建并自行签名。</p>
             <div class="source-card__actions">
               <a class="btn btn--light" :href="DOCS.build" target="_blank" rel="noopener noreferrer">
                 构建指南

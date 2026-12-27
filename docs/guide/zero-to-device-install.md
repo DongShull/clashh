@@ -39,43 +39,30 @@ ls "$DEVECO/sdk/default/openharmony/native/llvm/bin/clang" \
 常见情况：
 
 - `hdc` 已在 PATH（来自 DevEco toolchains）；多设备时需要 `-t <serial>`。
-- 系统自带 Go 可能是旧版本（如 `go1.21`），**不能**用来引导 Go 1.24 工具链；不要直接拿它编译。
+- 先安装宿主 Go 1.26.x，确认 `go version` 和 `go env GOROOT` 正常。
 - `go-ohos` 通常不在 PATH 中，需要按第 2 节准备并显式设置 `GO_OHOS`。
 - 仓库根目录必须是 **ASCII 路径**，含中文路径时 hvigor 会报 `00306003 INVALID_PROJECT_PATH`。
 
-## 2. 准备 go-ohos 工具链（若本机没有）
+## 2. 准备鸿蒙 Go 工具链
 
-`docs/build.md` 要求 go-ohos（Go 1.24.5，含 `openharmony/arm64` 支持，且以 `GOOS=linux`
-交叉编译 `c-shared`）。下面是一种已验证可用的从源码构建方式：
+当前源码使用社区移植版 v1.26.5-beta1，构建目标为 `openharmony/arm64`。以下命令使用独立目录，不替换系统 Go，也不覆盖已有工具链。宿主 Go 安装见 [Go 官方说明](https://go.dev/doc/install/)。
 
 ```bash
-# 2.1 获取 Go 1.24.5 官方工具链作为 bootstrap（Go 1.24 要求 bootstrap >= Go 1.22.6）
-mkdir -p /tmp/ohos-bootstrap && cd /tmp/ohos-bootstrap
-curl -fSL -o go1.24.5.darwin-arm64.tar.gz \
-  https://dl.google.com/go/go1.24.5.darwin-arm64.tar.gz
-tar -xzf go1.24.5.darwin-arm64.tar.gz
-./go/bin/go version                            # go1.24.5 darwin/arm64
-
-# 2.2 获取支持 openharmony/arm64 的 Go 1.24.5 fork 并引导构建
-# （也可以按 docs/build.md 使用 OpenHarmony SIG 发布说明中的工具链；关键是含 openharmony/arm64）
-if [ ! -d /tmp/ohos-go-src ]; then
-  git clone --depth 1 --branch v1.24.5 https://github.com/star4277/ohos-go.git /tmp/ohos-go-src
-fi
-# 已存在时先确认来源、版本与状态，不能删除或覆盖已有工具链。
-cd /tmp/ohos-go-src/src
-GOROOT_BOOTSTRAP=/tmp/ohos-bootstrap/go bash ./make.bash
-
-# 2.3 校验
-/tmp/ohos-go-src/bin/go version
-/tmp/ohos-go-src/bin/go tool dist list | grep openharmony   # 应出现 openharmony/arm64
+export OHOS_GO_ROOT="$HOME/.local/ohos-go-1.26.5-beta1"
+(
+  set -eu
+  test ! -e "$OHOS_GO_ROOT"
+  git clone --depth 1 --branch v1.26.5-beta1 https://github.com/star4277/ohos-go.git "$OHOS_GO_ROOT"
+  cd "$OHOS_GO_ROOT/src"
+  test "$(git rev-parse HEAD)" = "19667c7abfc332f848b5bd1f293e4aeb0e9991a9"
+  GOROOT_BOOTSTRAP="$(go env GOROOT)" GOTOOLCHAIN=local bash make.bash
+)
+export GO_OHOS="$OHOS_GO_ROOT/bin/go"
+"$GO_OHOS" version
+"$GO_OHOS" tool dist list | grep '^openharmony/arm64$'
 ```
 
-要点：
-
-- `make.bash` 可能没有可执行位，使用 `bash ./make.bash`，并确保当前目录是 `src/`。
-- 后续 `GO_OHOS=/tmp/ohos-go-src/bin/go`；`/tmp` 重启可能清理，需要长期复用时把整棵树（不要只拷
-  `bin/go`）移到持久目录。
-- 工具链版本/构建元数据将进入最终 `libflclash.so` 的 `go version -m`，应显示 `go1.24.5`。
+请确认命令均成功、提交匹配且输出包含 `go1.26.5`。若目录已存在，请先核对其来源和状态。新终端需重新设置 `GO_OHOS`。
 
 ## 3. 初始化并编译 mihomo 内核
 
@@ -87,31 +74,26 @@ cd "$CLASHH_ROOT/proxy_core/src/flclash"
 # 校验
 grep -q DefaultRequestNotify core/tunnel/statistic/request_notify.go && echo core-ok
 
-# 3.2 预先下载 Go 模块（重要陷阱，见下）
+# 3.2 按 go.mod 与 go.sum 下载锁定的 Go 模块
 export GOTOOLCHAIN=local
 export GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
-/tmp/ohos-go-src/bin/go mod download
+"$GO_OHOS" mod download
 
 # 3.3 编译 libflclash.so
 export OHOS_NATIVE_HOME=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native
-export GO_OHOS=/tmp/ohos-go-src/bin/go
+export GO_OHOS="$HOME/.local/ohos-go-1.26.5-beta1/bin/go"
 ./build.sh arm64
 ```
 
-**踩坑：必须先 `go mod download`。** `build.sh` 会用 `go list -m -f '{{.Dir}}'` 找
-`gvisor` / `sing-tun` / `mihomo` 源码目录；模块未下载时返回空路径，Python overlay 会报：
-
-```text
-ValueError: dependency source not found: pkg/tcpip/link/fdbased/endpoint.go
-```
+编译脚本会创建临时 vendor 副本并在其中应用 overlay。首次构建需能获取依赖，后续可使用本地缓存。
 
 校验产物：
 
 ```bash
 SO=../../libs/arm64-v8a/libflclash.so
 file "$SO"                               # ELF 64-bit LSB shared object, ARM aarch64
-/tmp/ohos-go-src/bin/go version -m "$SO" | head -20
-# 应看到：go1.24.5、path clashh/core、-buildmode=c-shared、-tags=ohos,with_gvisor、GOOS=linux、GOARCH=arm64
+"$GO_OHOS" version -m "$SO" | head -20
+# 应看到：go1.26.5、path clashh/core、-buildmode=c-shared、-tags=ohos,with_gvisor、GOOS=openharmony、GOARCH=arm64
 nm -D --defined-only "$SO" | grep InitializeModule
 ```
 
@@ -195,7 +177,7 @@ ls -l entry/build/development/outputs/default/entry-default-signed.hap
 unzip -l entry/build/development/outputs/default/entry-default-signed.hap | grep libflclash.so
 unzip -p entry/build/development/outputs/default/entry-default-signed.hap \
   libs/arm64-v8a/libflclash.so > /tmp/hap-libflclash.so
-/tmp/ohos-go-src/bin/go version -m /tmp/hap-libflclash.so | grep -E "go1\.|path|buildmode|tags"
+"$GO_OHOS" version -m /tmp/hap-libflclash.so | grep -E "go1\.|path|buildmode|tags"
 unzip -p entry/build/development/outputs/default/entry-default-signed.hap module.json | python3 -c \
   'import sys,json; a=json.load(sys.stdin).get("app",{}); print(a.get("bundleName"),a.get("versionName"),a.get("versionCode"),"debug=",a.get("debug"))'
 # 期望包名 com.clashh.app、debug=True；版本与 AppScope/app.json5 一致
@@ -243,8 +225,8 @@ bash scripts/check-no-secrets.sh
 
 | 现象 | 原因与处理 |
 | --- | --- |
-| `go: command ...` 找不到或版本过旧 | 使用第 2 节构建的 `GO_OHOS=/tmp/ohos-go-src/bin/go`，不要用系统旧 Go |
-| `dependency source not found: pkg/tcpip/link/fdbased/endpoint.go` | 未执行 `go mod download`，或 `go list -m` 模块缓存为空；先下载模块再 `./build.sh` |
+| `go: command ...` 找不到或版本过旧 | 使用第 2 节构建的 `GO_OHOS`，不要用系统旧 Go |
+| `dependency source not found: pkg/tcpip/link/fdbased/endpoint.go` | 核对已锁定的模块与临时 vendor 目录，确认依赖文件齐全后重新构建 |
 | `init_core.sh` 拉取失败 | 网络访问 GitHub 失败；重试或准备本地 `mihomo/` 后 `./init_core.sh local` |
 | `Hvigor config file .../hvigor-config.json5 does not exist` | 手动创建第 4 节 `hvigor/hvigor-config.json5` |
 | `00306003 INVALID_PROJECT_PATH` | 工程路径含中文/非 ASCII，移到 ASCII 路径 |
