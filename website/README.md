@@ -8,7 +8,7 @@
 - 「幕后」四层接力：界面层 → 进程通信 → 内核层 → 系统层
 - 发布边界、普通用户向的四步安装引导与「有谱助手」侧载工具预告
 
-所有产品表述以仓库文档、`LICENSE` 与 `NOTICE.md` 为准；官网只发布源码，不提供安装包、代理服务或订阅，内核与安装包均由使用者在本机构建。
+所有产品表述以仓库文档、`LICENSE` 与 `NOTICE.md` 为准；[官网](https://clashh.yopu.dev/)提供构建指南和 [GitHub Releases](https://github.com/LanceC417/clashh/releases) 入口。HAP 需自行签名，不提供签名服务、订阅或节点。
 
 ## 本地开发
 

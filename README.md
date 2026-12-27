@@ -153,7 +153,7 @@ flowchart LR
 
 ## 安装与使用
 
-**目前以源码方式发布**，暂不提供官方预编译 HAP 或应用市场安装包。
+[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
 
 | 项目 | 要求 |
 | --- | --- |

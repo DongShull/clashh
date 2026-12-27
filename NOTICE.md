@@ -48,13 +48,13 @@ ClashH 是独立开发与维护的客户端项目。项目借鉴和复用了若�
 
 ## 对应源码的提供方式
 
-本仓库当前**只发布源码**，不发布 HAP、商店安装包或预编译 `libflclash.so`：
+[GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供未签名 HAP、APP 归档、对应内核源码和校验清单。使用者需自行签名。
 
 - 公开源码本身即为对应源码，包含 GPL-3.0 全文（[LICENSE](LICENSE)）与本文件；
 - 内核版本、补丁与可复现构建步骤见 [kernel/README.md](kernel/README.md) 与
   [docs/build.md](docs/build.md)。
 
-若将来分发**由公开源码构建**的 HAP，则必须同时提供完整对应源码。发版时执行：
+分发由公开源码构建的 HAP 时，须同时提供完整对应源码。发版时执行：
 
 ```bash
 ./scripts/package-kernel-source.sh <版本号>

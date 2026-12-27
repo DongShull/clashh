@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
             <AppIcon name="github" :size="18" />
             查看源码
           </a>
-          <p>仅发布源码，不提供安装包、订阅或代理服务。</p>
+          <p>提供源码和未签名构建，不提供订阅或代理服务。</p>
         </div>
       </div>
     </Transition>
