@@ -31,7 +31,7 @@ PINNED_GO_TOOLCHAIN_VERSION = "go1.24.5"
 # No private branch history is required for a clean squash merge.
 # Advancing either requires a reviewed edit here (plus rebuilding/revalidating).
 PINNED_INPUTS = {
-    "kernel/patches/0001-request-notify.patch": "82b9aa61ccfa4f68cf0284a2ff42b998cc9c831b5e8c16e441f3026ef6940c3d",
+    "kernel/patches/0001-request-notify.patch": "e3d714c8a20a51c826ba0322547365fbef873ac88c56a6ca8381e093497426de",
     "kernel/upstream.sh": "2973874e9ea9443af52238187851e25742f0e85bbc99de6264484a7ac06c38c3",
     "proxy_core/src/flclash/build.sh": "69b1d1769b62dde26b86955ed950ab2a119a17b37af7aecb6d450b0ed4e10824",
     "proxy_core/src/flclash/common.go": "101d95d703116537cbcba31234646fb9f09df5a9838f58ceaa49e15e66f2b547",
