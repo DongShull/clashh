@@ -15,6 +15,7 @@ import {
 
 @Component
 export struct ProxyProvidersSection {
+  @Prop @Watch('onActiveChanged') active: boolean = true;
   @Prop @Watch('onRefreshTrigger') refreshEpoch: number = 0;
   @Prop @Watch('onProfileChanged') currentProfileUid: string = '';
   onProvidersUpdated: () => void = () => {};
@@ -29,7 +30,7 @@ export struct ProxyProvidersSection {
 
   aboutToAppear(): void {
     this.alive = true;
-    void this.loadProviders();
+    if (this.active) void this.loadProviders();
   }
 
   aboutToDisappear(): void {
@@ -39,25 +40,38 @@ export struct ProxyProvidersSection {
     this.updatingName = '';
   }
 
-  onRefreshTrigger(): void {
+  onActiveChanged(): void {
+    if (!this.active) {
+      // 切走底部 Tab 或退到后台时，配置页仍挂载在 Stack 内，需主动撤销在途更新与旧刷新。
+      ++this.loadSeq;
+      ++this.updateSeq;
+      this.updatingName = '';
+      return;
+    }
     if (this.alive) void this.loadProviders();
+  }
+
+  onRefreshTrigger(): void {
+    if (this.alive && this.active) void this.loadProviders();
   }
 
   onProfileChanged(): void {
     // 切换配置后立即作废在途更新与旧列表请求，避免旧响应触发新配置的刷新或提示。
     ++this.updateSeq;
     this.updatingName = '';
-    if (this.alive) void this.loadProviders();
+    if (this.alive && this.active) void this.loadProviders();
   }
 
   private isUpdateCurrent(seq: number, startProfileUid: string): boolean {
     return this.alive &&
+      this.active &&
       seq === this.updateSeq &&
       this.currentProfileUid === startProfileUid &&
       this.client.getState() === ClashClientState.Connected;
   }
 
   private async loadProviders(): Promise<void> {
+    if (!this.active) return;
     const seq = ++this.loadSeq;
     const connected = this.client.getState() === ClashClientState.Connected;
     if (!connected) {
@@ -70,13 +84,13 @@ export struct ProxyProvidersSection {
       connected,
       RpcMethod.QueryProviders
     );
-    if (this.alive && seq === this.loadSeq) {
+    if (this.alive && this.active && seq === this.loadSeq) {
       this.providers = list;
     }
   }
 
   private async updateProvider(provider: ProxyProviderInfo): Promise<void> {
-    if (this.updatingName.length > 0) return;
+    if (!this.active || this.updatingName.length > 0) return;
     if (this.client.getState() !== ClashClientState.Connected) return;
     const seq = ++this.updateSeq;
     const startProfileUid = this.currentProfileUid;

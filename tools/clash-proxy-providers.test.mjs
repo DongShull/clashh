@@ -57,6 +57,7 @@ function createSectionHarness(client, initialProfileUid = 'profile-a') {
   const instance = new Harness();
   const updatedCalls = [];
   const toasts = [];
+  instance.active = true;
   instance.refreshEpoch = 0;
   instance.currentProfileUid = initialProfileUid;
   instance.onProvidersUpdated = () => { updatedCalls.push(instance.currentProfileUid); };
@@ -259,9 +260,140 @@ test('aboutToDisappear suppresses stale provider update success and failure call
   }
 });
 
-test('ConfigurationPage, ProxyProvidersSection, and ClashVpnAbility wire ClashClientState and provider RPCs cleanly', () => {
+test('switching tabs (active=false without aboutToDisappear) suppresses stale update callbacks and returning reloads', async () => {
+  for (const shouldFail of [false, true]) {
+    const staleUpdate = deferred();
+    const freshUpdate = deferred();
+    let updateCall = 0;
+    let currentList = JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1'] }]);
+    const client = {
+      state: 'connected',
+      getState() { return this.state; },
+      request(method) {
+        if (method === 4) return Promise.resolve(currentList);
+        if (method === 7) {
+          updateCall++;
+          return updateCall === 1 ? staleUpdate.promise : freshUpdate.promise;
+        }
+        return Promise.resolve('');
+      }
+    };
+    const { instance, updatedCalls, toasts } = createSectionHarness(client, 'profile-a');
+    instance.aboutToAppear();
+    await instance.loadProviders();
+    assert.equal(instance.providers[0].nodeCount, 1);
+
+    // 1. 在配置页发起更新并挂起，随后切走底部 Tab（不触发 aboutToDisappear）。
+    const stalePromise = instance.updateProvider(instance.providers[0]);
+    assert.equal(instance.updatingName, 'prov-a');
+    instance.active = false;
+    instance.onActiveChanged();
+    assert.equal(instance.updatingName, '');
+
+    // 2. 旧更新请求在离开配置页后晚到（成功或失败），不得触发回调。
+    if (shouldFail) staleUpdate.reject(new Error('502 bad gateway'));
+    else staleUpdate.resolve('{"status":"ok"}');
+    await stalePromise;
+    assert.deepEqual(updatedCalls, []);
+    assert.deepEqual(toasts, []);
+
+    // 3. 切回配置页，自动重新加载当前真实列表，并可再次正常更新和提示。
+    currentList = JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1', 'a2'] }]);
+    instance.active = true;
+    instance.onActiveChanged();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(instance.providers[0].nodeCount, 2);
+
+    const freshPromise = instance.updateProvider(instance.providers[0]);
+    currentList = JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1', 'a2', 'a3'] }]);
+    freshUpdate.resolve('{"status":"ok"}');
+    await freshPromise;
+
+    assert.equal(instance.providers[0].nodeCount, 3);
+    assert.deepEqual(updatedCalls, ['profile-a']);
+    assert.deepEqual(toasts, ['config_provider_updated:prov-a']);
+  }
+});
+
+test('ProxyViewModel sends groupName for duplicate provider node names and isolates per-group delay results', async () => {
+  const src = fs.readFileSync('entry/src/main/ets/viewmodel/ProxyViewModel.ets', 'utf8');
+  const body = stripTypeScriptTypes(src, { mode: 'strip' })
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
+    .replace(/\bexport\s+(?=(?:const|function|class)\b)/g, '');
+  const RpcMethod = { QueryProxyGroup: 3, HealthCheck: 6 };
+  const calls = [];
+  const client = {
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === RpcMethod.QueryProxyGroup) {
+        return JSON.stringify({
+          mode: 'rule',
+          proxies: {
+            GroupA: { name: 'GroupA', type: 'Selector', now: 'shared', all: ['shared'] },
+            GroupB: { name: 'GroupB', type: 'Selector', now: 'shared', all: ['shared'] },
+            shared: { name: 'shared', type: 'Socks5', history: [{ delay: 999, time: Date.now() }] }
+          }
+        });
+      }
+      if (method === RpcMethod.HealthCheck) {
+        const [name, groupName] = params;
+        if (name === 'shared' && groupName === 'GroupA') return JSON.stringify({ delay: 21, failure: 'ok' });
+        if (name === 'shared' && groupName === 'GroupB') return JSON.stringify({ delay: 88, failure: 'ok' });
+        return JSON.stringify({ delay: -1, failure: 'ambiguous' });
+      }
+      return '';
+    }
+  };
+  const { ProxyViewModel } = new Function(
+    'I18n',
+    'ClashClient',
+    'RpcMethod',
+    'isProxyGroup',
+    'ProfileRepository',
+    'ensureCoreProfile',
+    'waitForPreviewReadLease',
+    'releaseProfileLease',
+    'beginDelayProbeUse',
+    'endDelayProbeUse',
+    'saveRuntimeMode',
+    'notifyProxyModeChanged',
+    body + '; return { ProxyViewModel };'
+  )(
+    { t: (k) => k },
+    { getInstance: () => client },
+    RpcMethod,
+    (type) => type === 'Selector',
+    class {},
+    async () => client,
+    async () => 1,
+    () => {},
+    () => {},
+    () => {},
+    async () => {},
+    () => {}
+  );
+
+  const vm = new ProxyViewModel();
+  vm.client = client;
+  await vm.queryGroups();
+
+  await vm.testDelay('shared', 'GroupA');
+  await vm.testDelay('shared', 'GroupB');
+
+  const probeCalls = calls.filter((c) => c.method === RpcMethod.HealthCheck).map((c) => c.params);
+  assert.deepEqual(probeCalls, [
+    ['shared', 'GroupA'],
+    ['shared', 'GroupB']
+  ]);
+  const now = Date.now();
+  assert.deepEqual(vm.delayDisplay('shared', now, 'GroupA'), { state: 'fresh', value: 21 });
+  assert.deepEqual(vm.delayDisplay('shared', now, 'GroupB'), { state: 'fresh', value: 88 });
+});
+
+test('ConfigurationPage, ProxyProvidersSection, ProxyViewModel, and ClashVpnAbility wire active state and group-scoped delay probes', () => {
   const configPage = fs.readFileSync('entry/src/main/ets/pages/ConfigurationPage.ets', 'utf8');
   assert.ok(configPage.includes('ProxyProvidersSection'));
+  assert.ok(configPage.includes('active: this.active && this.appForeground'));
   assert.ok(configPage.includes('currentProfileUid: this.currentUid'));
 
   const section = fs.readFileSync('entry/src/main/ets/components/ProxyProvidersSection.ets', 'utf8');
@@ -270,8 +402,13 @@ test('ConfigurationPage, ProxyProvidersSection, and ClashVpnAbility wire ClashCl
   assert.ok(section.includes('RpcMethod.QueryProviders'));
   assert.ok(section.includes('RpcMethod.UpdateProvider'));
 
+  const vm = fs.readFileSync('entry/src/main/ets/viewmodel/ProxyViewModel.ets', 'utf8');
+  assert.ok(vm.includes('delayScopeKey'));
+  assert.ok(vm.includes('groupName.length > 0 ? [name, groupName] : [name]'));
+
   const vpnAbility = fs.readFileSync('entry/src/main/ets/entryability/ClashVpnAbility.ets', 'utf8');
   assert.ok(vpnAbility.includes('case RpcMethod.QueryProviders:'));
   assert.ok(vpnAbility.includes('case RpcMethod.UpdateProvider:'));
   assert.ok(vpnAbility.includes('updateExternalProvider'));
+  assert.ok(vpnAbility.includes("'group-name'"));
 });

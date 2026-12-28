@@ -32,6 +32,7 @@ type ChangeProxyParams struct {
 
 // TestDelayParams：单节点测速参数
 type TestDelayParams struct {
+	GroupName string `json:"group-name,omitempty"`
 	ProxyName string `json:"proxy-name"`
 	Timeout   int64  `json:"timeout"`
 	TestUrl   string `json:"test-url"`

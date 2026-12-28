@@ -8,6 +8,7 @@ import (
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 )
@@ -189,5 +190,96 @@ func TestDuplicateNodeNameAcrossProvidersIsDeterministic(t *testing.T) {
 		if lookedUp != merged["REJECT"] {
 			t.Fatalf("iter %d: lookupProxy endpoint diverged from allProxiesWithProviders", i)
 		}
+	}
+}
+
+func mustSocksProxy(t *testing.T, name string, port int) C.Proxy {
+	t.Helper()
+	s, err := outbound.NewSocks5(outbound.Socks5Option{
+		Name:   name,
+		Server: "127.0.0.1",
+		Port:   port,
+	})
+	if err != nil {
+		t.Fatalf("NewSocks5(%s:%d) failed: %v", name, port, err)
+	}
+	return adapter.NewProxy(s)
+}
+
+func TestLookupProxyForGroupDisambiguatesDuplicateProviderNodes(t *testing.T) {
+	sharedA := mustSocksProxy(t, "shared", 21001)
+	sharedB := mustSocksProxy(t, "shared", 21002)
+	uniqueB := mustSocksProxy(t, "only-b", 21003)
+
+	provA := &stubProxyProvider{
+		name:        "provider-a",
+		vehicleType: P.File,
+		proxies:     []C.Proxy{sharedA},
+	}
+	provB := &stubProxyProvider{
+		name:        "provider-b",
+		vehicleType: P.File,
+		proxies:     []C.Proxy{sharedB, uniqueB},
+	}
+
+	selA, err := outboundgroup.NewSelector(
+		outboundgroup.GroupCommonOption{Name: "GroupA"},
+		outboundgroup.SelectorOption{},
+		nil,
+		[]P.ProxyProvider{provA},
+	)
+	if err != nil {
+		t.Fatalf("NewSelector(GroupA) failed: %v", err)
+	}
+	selB, err := outboundgroup.NewSelector(
+		outboundgroup.GroupCommonOption{Name: "GroupB"},
+		outboundgroup.SelectorOption{},
+		nil,
+		[]P.ProxyProvider{provB},
+	)
+	if err != nil {
+		t.Fatalf("NewSelector(GroupB) failed: %v", err)
+	}
+	groupA := adapter.NewProxy(selA)
+	groupB := adapter.NewProxy(selB)
+	topDirect := adapter.NewProxy(outbound.NewDirect())
+
+	proxies := map[string]C.Proxy{
+		"GroupA": groupA,
+		"GroupB": groupB,
+		"DIRECT": topDirect,
+	}
+	providers := map[string]P.ProxyProvider{
+		"provider-a": provA,
+		"provider-b": provB,
+	}
+
+	for i := 0; i < 200; i++ {
+		gotA, reasonA := lookupProxyForGroup(proxies, providers, "GroupA", "shared")
+		if reasonA != "" || gotA == nil || gotA.Addr() != "127.0.0.1:21001" {
+			t.Fatalf("iter %d: GroupA/shared = (%v, %q), want 127.0.0.1:21001", i, gotA, reasonA)
+		}
+		gotB, reasonB := lookupProxyForGroup(proxies, providers, "GroupB", "shared")
+		if reasonB != "" || gotB == nil || gotB.Addr() != "127.0.0.1:21002" {
+			t.Fatalf("iter %d: GroupB/shared = (%v, %q), want 127.0.0.1:21002", i, gotB, reasonB)
+		}
+	}
+
+	// 未指定代理组时，同名外部节点存在多个不同端点应明确返回 ambiguous，而不是误测另一端点。
+	if got, reason := lookupProxyForGroup(proxies, providers, "", "shared"); got != nil || reason != "ambiguous" {
+		t.Fatalf("unscoped duplicate node = (%v, %q), want (nil, ambiguous)", got, reason)
+	}
+
+	// 唯一外部节点不传代理组仍保持兼容命中。
+	if got, reason := lookupProxyForGroup(proxies, providers, "", "only-b"); reason != "" || got == nil || got.Addr() != "127.0.0.1:21003" {
+		t.Fatalf("unscoped unique node = (%v, %q), want 127.0.0.1:21003", got, reason)
+	}
+
+	// 顶层节点与缺失节点正常处理。
+	if got, reason := lookupProxyForGroup(proxies, providers, "GroupA", "DIRECT"); reason != "" || got != topDirect {
+		t.Fatalf("GroupA/DIRECT = (%v, %q), want DIRECT", got, reason)
+	}
+	if got, reason := lookupProxyForGroup(proxies, providers, "GroupA", "MISSING"); got != nil || reason != "missing" {
+		t.Fatalf("GroupA/MISSING = (%v, %q), want (nil, missing)", got, reason)
 	}
 }

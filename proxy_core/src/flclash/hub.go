@@ -284,9 +284,9 @@ func handleAsyncTestDelay(data string, fn func(string)) {
 		fn(detailedProbeResult(-1, "invalid", 0))
 		return
 	}
-	proxy := lookupProxy(tunnel.Proxies(), tunnel.Providers(), params.ProxyName)
+	proxy, reason := lookupProxyForGroup(tunnel.Proxies(), tunnel.Providers(), params.GroupName, params.ProxyName)
 	if proxy == nil {
-		fn(detailedProbeResult(-1, "missing", 0))
+		fn(detailedProbeResult(-1, reason, 0))
 		return
 	}
 	url := params.TestUrl

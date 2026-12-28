@@ -85,6 +85,11 @@ export const DELAY_STALE_AFTER_MS: number = 5 * 60 * 1000;
 export const DELAY_GOOD_MS: number = 280;
 export const DELAY_FAIR_MS: number = 660;
 
+/** 按代理组区分节点测速归属键：不同供应商出现同名节点时，测速结果和加载态按组隔离。 */
+export function delayScopeKey(name: string, groupName: string = ''): string {
+  return groupName.length > 0 ? groupName + '\0' + name : name;
+}
+
 /** 延迟展示状态：测速中 / 新鲜 / 陈旧 / 超时 / RPC 失败 / 从未测过。 */
 export type DelayDisplayState = 'testing' | 'fresh' | 'stale' | 'timeout' | 'error' | 'unknown';
 
@@ -886,14 +891,39 @@ export class ProxyViewModel {
     return name !== 'REJECT' && name !== 'REJECT-DROP' && type !== 'Reject' && type !== 'RejectDrop';
   }
 
-  private async probeOne(name: string, token: number, client: ClashClient): Promise<number> {
+  /** 判断节点名是否同时出现在多个代理组中；同名节点按组隔离结果，唯一节点同时兼容裸名读取。 */
+  private hasSharedMemberName(name: string): boolean {
+    let count = 0;
+    for (let i = 0; i < this.groups.length; i++) {
+      if (this.groups[i].all.includes(name)) {
+        count++;
+        if (count > 1) return true;
+      }
+    }
+    return false;
+  }
+
+  /** 同名节点出现在多个代理组时按组隔离存储键；普通唯一节点沿用裸名以兼容既有查询。 */
+  private storageKeyFor(name: string, groupName: string = ''): string {
+    return groupName.length > 0 && this.hasSharedMemberName(name) ? delayScopeKey(name, groupName) : name;
+  }
+
+  private recordDelayResult(name: string, groupName: string, delay: number, now: number): void {
+    const key = this.storageKeyFor(name, groupName);
+    this.delays[key] = delay;
+    this.delayAt[key] = now;
+  }
+
+  private async probeOne(name: string, token: number, client: ClashClient, groupName: string = ''): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
     // Wait for a slot before starting the RPC deadline. Queued nodes cannot falsely time out.
     await delayProbeSlots.acquire();
     let delay: number = DELAY_PROBE_ERROR;
     try {
-      if (!this.delayBook.isPending(name, token)) return -1;
+      if (!this.delayBook.isPending(key, token)) return -1;
       if (this.client === client) {
-        const raw = await client.request(RpcMethod.HealthCheck, [name], singleDelayProbeTimeoutMs());
+        const params: (string | number | boolean)[] = groupName.length > 0 ? [name, groupName] : [name];
+        const raw = await client.request(RpcMethod.HealthCheck, params, singleDelayProbeTimeoutMs());
         delay = this.client === client ? readProbeDelay(raw) : DELAY_PROBE_ERROR;
       }
     } catch (error) {
@@ -901,14 +931,13 @@ export class ProxyViewModel {
     } finally {
       delayProbeSlots.release();
     }
-    if (this.delayBook.finish(name, token, delay)) {
-      this.delays[name] = delay;
-      this.delayAt[name] = Date.now();
+    if (this.delayBook.finish(key, token, delay)) {
+      this.recordDelayResult(name, groupName, delay, Date.now());
       this.syncTesting();
       this.notify();
       return delay;
     }
-    return this.localDelayOf(name);
+    return this.localDelayOf(key);
   }
 
   // A cached list can survive the offline preview process. Every explicit
@@ -936,9 +965,10 @@ export class ProxyViewModel {
   }
 
   /** Single-node test shares the same limit as group tests. */
-  async testDelay(name: string): Promise<number> {
-    if (!this.canProbe(name) || this.delayBook.isTesting(name)) return this.localDelayOf(name);
-    const token = this.delayBook.begin(name);
+  async testDelay(name: string, groupName: string = ''): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
+    if (!this.canProbe(name) || this.delayBook.isTesting(key)) return this.localDelayOf(key);
+    const token = this.delayBook.begin(key);
     const run = this.delayGroupRun;
     const guarded = this.context !== null;
     if (guarded) beginDelayProbeUse();
@@ -946,20 +976,19 @@ export class ProxyViewModel {
     this.notify();
     try {
       const client = await this.prepareProbeClient(run);
-      const result = await this.probeOne(name, token, client);
+      const result = await this.probeOne(name, token, client, groupName);
       try {
         if (run === this.delayGroupRun && client === this.client) await this.queryGroups();
       } catch (_) {}
       this.notify();
       return result;
     } catch (_) {
-      if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
-        this.delays[name] = DELAY_PROBE_ERROR;
-        this.delayAt[name] = Date.now();
+      if (this.delayBook.finish(key, token, DELAY_PROBE_ERROR)) {
+        this.recordDelayResult(name, groupName, DELAY_PROBE_ERROR, Date.now());
         this.syncTesting();
         this.notify();
       }
-      return this.localDelayOf(name);
+      return this.localDelayOf(key);
     } finally {
       if (guarded) endDelayProbeUse();
     }
@@ -971,16 +1000,19 @@ export class ProxyViewModel {
   async testGroup(group: ProxyGroup): Promise<void> {
     if (this.testingGroup.length > 0) return;
     const names: string[] = [];
+    const keys: string[] = [];
     const seen: Set<string> = new Set();
     for (const name of group.all) {
-      if (this.canProbe(name) && !seen.has(name) && !this.delayBook.isTesting(name)) {
+      const key = this.storageKeyFor(name, group.name);
+      if (this.canProbe(name) && !seen.has(name) && !this.delayBook.isTesting(key)) {
         seen.add(name);
         names.push(name);
+        keys.push(key);
       }
     }
     if (names.length === 0) return;
     const run = ++this.delayGroupRun;
-    const token = this.delayBook.beginMany(names);
+    const token = this.delayBook.beginMany(keys);
     const guarded = this.context !== null;
     if (guarded) beginDelayProbeUse();
     let client = this.client;
@@ -991,7 +1023,7 @@ export class ProxyViewModel {
     const worker = async (): Promise<void> => {
       while (run === this.delayGroupRun && client === this.client && nextIndex < names.length) {
         const name = names[nextIndex++];
-        await this.probeOne(name, token, client);
+        await this.probeOne(name, token, client, group.name);
       }
     };
     const workers: Promise<void>[] = [];
@@ -1006,10 +1038,9 @@ export class ProxyViewModel {
       if (guarded) endDelayProbeUse();
       if (run === this.delayGroupRun) {
         // A replacement client or cancelled profile must not leave a spinner behind.
-        for (const name of names) {
-          if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
-            this.delays[name] = DELAY_PROBE_ERROR;
-            this.delayAt[name] = Date.now();
+        for (let i = 0; i < names.length; i++) {
+          if (this.delayBook.finish(keys[i], token, DELAY_PROBE_ERROR)) {
+            this.recordDelayResult(names[i], group.name, DELAY_PROBE_ERROR, Date.now());
           }
         }
         this.testingGroup = '';
@@ -1050,22 +1081,24 @@ export class ProxyViewModel {
 
   /**
    * 页面展示用的延迟：本地测速与内核 history 按最新可确认时间归并；
-   * state=stale 表示数值是旧结果（超过 DELAY_STALE_AFTER_MS），不能显示成新测速值。
+   * 传入 groupName 时优先读取该组的独立测速结果，避免不同供应商同名节点串组展示。
    */
-  delayDisplay(name: string, now: number): DelayDisplay {
+  delayDisplay(name: string, now: number, groupName: string = ''): DelayDisplay {
     if (!this.canProbe(name)) return { state: 'unknown', value: -1 };
+    const shared = groupName.length > 0 && this.hasSharedMemberName(name);
+    const lookupKey = this.storageKeyFor(name, groupName);
     const proxy = this.proxies[name];
     let historyDelay: number | undefined = undefined;
     let historyTime: number | string | undefined = undefined;
-    if (proxy !== undefined && proxy.history !== undefined && proxy.history.length > 0) {
+    if (!shared && proxy !== undefined && proxy.history !== undefined && proxy.history.length > 0) {
       const last = proxy.history[proxy.history.length - 1];
       historyDelay = last.delay;
       historyTime = last.time;
     }
-    const localDelay = typeof this.delays[name] === 'number' ? this.delays[name] : undefined;
-    const localAt = typeof this.delayAt[name] === 'number' ? this.delayAt[name] : undefined;
+    const localDelay = typeof this.delays[lookupKey] === 'number' ? this.delays[lookupKey] : undefined;
+    const localAt = typeof this.delayAt[lookupKey] === 'number' ? this.delayAt[lookupKey] : undefined;
     return resolveDelayDisplay({
-      testing: this.testing.has(name),
+      testing: this.testing.has(lookupKey),
       localDelay: localDelay,
       localAt: localAt,
       historyDelay: historyDelay,

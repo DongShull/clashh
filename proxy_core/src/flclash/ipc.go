@@ -255,7 +255,15 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 	case HealthCheck:
 		if len(request.Params) > 0 {
 			name, _ := request.Params[0].(string)
-			handleAsyncTestDelay(fmt.Sprintf(`{"proxy-name":%q}`, name), func(v string) {
+			groupName := ""
+			if len(request.Params) > 1 {
+				groupName, _ = request.Params[1].(string)
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"group-name": groupName,
+				"proxy-name": name,
+			})
+			handleAsyncTestDelay(string(payload), func(v string) {
 				ret.Result = v
 				fn(ret)
 			})

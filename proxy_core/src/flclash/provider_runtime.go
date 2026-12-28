@@ -72,6 +72,84 @@ func allProxiesWithProviders(proxies map[string]C.Proxy, providers map[string]P.
 	return merged
 }
 
+// groupWithProviders：mihomo 代理组（Selector/URLTest/Fallback/LoadBalance）均实现此接口，
+// 用于在测速时按用户实际选中的代理组定位其绑定的供应商端点。
+type groupWithProviders interface {
+	Providers() []P.ProxyProvider
+}
+
+func sameProxyEndpoint(a, b C.Proxy) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Adapter() == b.Adapter() && a.Addr() == b.Addr() && a.Type() == b.Type()
+}
+
+// lookupProxyForGroup：优先按代理组所属供应商解析节点，避免不同供应商的同名节点串组测速；
+// 未指定代理组时，若同名节点在多个外部供应商中存在不同端点，返回 "ambiguous" 而非误测另一端点。
+func lookupProxyForGroup(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider, groupName string, proxyName string) (C.Proxy, string) {
+	if proxyName == "" {
+		return nil, "missing"
+	}
+	if groupName != "" {
+		if group := proxies[groupName]; group != nil {
+			if gp, ok := group.Adapter().(groupWithProviders); ok {
+				var matched C.Proxy
+				for _, provider := range gp.Providers() {
+					if provider == nil {
+						continue
+					}
+					for _, proxy := range provider.Proxies() {
+						if proxy == nil || proxy.Name() != proxyName {
+							continue
+						}
+						if matched == nil {
+							matched = proxy
+						} else if !sameProxyEndpoint(matched, proxy) {
+							return nil, "ambiguous"
+						}
+					}
+				}
+				if matched != nil {
+					return matched, ""
+				}
+			}
+		}
+		if proxy := proxies[proxyName]; proxy != nil {
+			return proxy, ""
+		}
+		return nil, "missing"
+	}
+
+	if proxy := proxies[proxyName]; proxy != nil {
+		return proxy, ""
+	}
+	var matched C.Proxy
+	for _, providerName := range sortedProviderNames(providers) {
+		provider := providers[providerName]
+		if provider.VehicleType() == P.Compatible {
+			continue
+		}
+		for _, proxy := range provider.Proxies() {
+			if proxy == nil || proxy.Name() != proxyName {
+				continue
+			}
+			if matched == nil {
+				matched = proxy
+			} else if !sameProxyEndpoint(matched, proxy) {
+				return nil, "ambiguous"
+			}
+		}
+	}
+	if matched != nil {
+		return matched, ""
+	}
+	return nil, "missing"
+}
+
 // lookupProxy：先按名称查顶层 proxies，再按确定性顺序查全部 proxy-providers 中的真实节点，
 // 确保与 allProxiesWithProviders 对同名节点命中完全一致的端点。
 func lookupProxy(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider, name string) C.Proxy {

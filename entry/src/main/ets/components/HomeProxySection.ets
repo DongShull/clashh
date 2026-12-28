@@ -193,7 +193,7 @@ export struct HomeProxySection {
     this.mode = this.vm.mode;
     const now = Date.now();
     this.rows.update(plan.groups, this.vm.proxies, this.vm.expanded, this.vm.testingGroup,
-      (name: string) => this.vm.delayDisplay(name, now), plan.routes);
+      (name: string, groupName?: string) => this.vm.delayDisplay(name, now, groupName ?? ''), plan.routes);
     if (this.vm.groups.length && !this.loggedLive) {
       this.loggedLive = true;
       console.info('[HomeProxy] live +' + (Date.now() - this.appearedAt) + 'ms');
@@ -577,7 +577,7 @@ export struct HomeProxySection {
           .fontColor(this.delayColor(row))
           .onClick(() => {
             this.markInnerClick();
-            this.vm.testDelay(row.name);
+            this.vm.testDelay(row.name, row.group);
           })
       }
       if (row.selected) {
