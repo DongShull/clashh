@@ -122,6 +122,7 @@ const tabs = [
   },
 ];
 
+const pressedIndex = ref(null);
 const activeTabId = ref('home');
 const activeShotIndex = ref(0);
 const lightbox = ref(null);
@@ -192,12 +193,16 @@ function onDialogClick(event) {
               :id="`tab-${tab.id}`"
               :key="tab.id"
               class="tab"
-              :class="{ 'is-active': activeTabId === tab.id }"
+              :class="{ 'is-pressed': pressedIndex === index, 'is-active': activeTabId === tab.id }"
               type="button"
               role="tab"
               :aria-selected="activeTabId === tab.id"
               aria-controls="features-panel"
               :tabindex="activeTabId === tab.id ? 0 : -1"
+              @pointerdown="pressedIndex = $event.isPrimary && $event.button === 0 ? index : null"
+              @pointerup="pressedIndex = null"
+              @pointercancel="pressedIndex = null"
+              @pointerleave="pressedIndex = null"
               @click="selectTab(tab.id)"
               @keydown="onTabKeydown($event, index)"
             >
@@ -377,9 +382,17 @@ function onDialogClick(event) {
     box-shadow 0.25s ease;
 }
 
-.tab:hover {
-  background: rgba(255, 255, 255, 0.85);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .tab:hover {
+    background: rgba(255, 255, 255, 0.85);
+    color: var(--ink);
+  }
+}
+
+.tab:is(:active, .is-pressed):not(.is-active) {
+  background: var(--blue-soft);
+  color: var(--blue-deep);
+  transition: none;
 }
 
 .tab.is-active {

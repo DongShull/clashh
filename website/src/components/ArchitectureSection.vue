@@ -66,6 +66,7 @@ const stations = [
   },
 ];
 
+const pressedIndex = ref(null);
 const active = ref(0);
 const activeStation = computed(() => stations[active.value]);
 const progressStyle = computed(() => ({
@@ -114,12 +115,16 @@ function onRailKeydown(event, index) {
             :id="`arch-tab-${station.id}`"
             :key="station.id"
             class="station"
-            :class="{ 'is-active': active === index, 'is-passed': index < active }"
+            :class="{ 'is-pressed': pressedIndex === index, 'is-active': active === index, 'is-passed': index < active }"
             type="button"
             role="tab"
             :aria-selected="active === index"
             aria-controls="arch-panel"
             :tabindex="active === index ? 0 : -1"
+            @pointerdown="pressedIndex = $event.isPrimary && $event.button === 0 ? index : null"
+            @pointerup="pressedIndex = null"
+            @pointercancel="pressedIndex = null"
+            @pointerleave="pressedIndex = null"
             @click="active = index"
             @keydown="onRailKeydown($event, index)"
           >
@@ -316,13 +321,22 @@ function onRailKeydown(event, index) {
     color 0.3s ease;
 }
 
-.station:hover {
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .station:hover {
+    color: #fff;
+  }
+
+  .station:hover .station__node {
+    border-color: rgba(169, 203, 255, 0.65);
+    transform: translateY(-2px);
+  }
 }
 
-.station:hover .station__node {
-  border-color: rgba(169, 203, 255, 0.65);
-  transform: translateY(-2px);
+.station:is(:active, .is-pressed):not(.is-active) .station__node {
+  background: var(--blue);
+  color: #fff;
+  transform: scale(0.96);
+  transition: none;
 }
 
 .station.is-passed .station__node {
