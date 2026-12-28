@@ -192,7 +192,7 @@ export struct HomeProxySection {
     this.onRoute(exit, this.vm.mode, JSON.stringify([this.pinKey, this.vm.mode, ...choices]));
     this.mode = this.vm.mode;
     const now = Date.now();
-    this.rows.update(plan.groups, this.vm.proxies, this.vm.expanded, this.vm.testingGroup,
+    this.rows.update(plan.groups, this.vm.proxies, this.vm.expanded, this.vm.testingGroups,
       (name: string, groupName?: string) => this.vm.delayDisplay(name, now, groupName ?? ''), plan.routes);
     if (this.vm.groups.length && !this.loggedLive) {
       this.loggedLive = true;

@@ -37,7 +37,7 @@ export struct ProxyPage {
   @State mode: string = 'rule';
   @State keyword: string = '';
   @State testingNames: string[] = [];
-  @State testingGroup: string = '';
+  @State testingGroups: string[] = [];
   @State expandedNames: string[] = [];
   /** 测速展示用的本地时钟：只驱动“旧结果”文案，不发起任何请求。 */
   @State delayNow: number = Date.now();
@@ -105,7 +105,7 @@ export struct ProxyPage {
     this.mode = this.vm.mode;
     this.keyword = this.vm.keyword;
     this.testingNames = Array.from(this.vm.testing);
-    this.testingGroup = this.vm.testingGroup;
+    this.testingGroups = Array.from(this.vm.testingGroups);
     this.expandedNames = Array.from(this.vm.expanded);
     // 强制刷新测速展示时钟：测速完成/失败后立即反映最新状态（含 stale 重判）。
     this.delayNow = Date.now();
@@ -344,7 +344,7 @@ export struct ProxyPage {
           .margin({ right: 8 })
           .maxLines(1)
         // 批量测速：进行中显示转圈（测速 ≠ 健康检查）
-        if (this.testingGroup === group.name) {
+        if (this.testingGroups.includes(group.name)) {
           Row({ space: 5 }) {
             LoadingProgress().width(14).height(14)
               .color($r('sys.color.font_primary'))

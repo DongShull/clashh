@@ -80,6 +80,25 @@ interface ProxyGroup extends Proxy {
 
 interface ProxiesResponse {
   proxies: Record<string, Proxy>;
+  mode?: string;
+  profileCacheKey?: string;
+  matchTarget?: string;
+  ambiguousProxyNames?: string[];
+  scopedProxies?: Record<string, Record<string, Proxy>>;
+}
+
+interface ExternalProvider {
+  name: string;
+  type: string;
+  proxies: string[];
+  vehicleType: string;
+  updatedAt: string;
+  subscriptionInfo?: {
+    upload: number;
+    download: number;
+    total: number;
+    expire: number;
+  };
 }
 ```
 
@@ -306,6 +325,7 @@ interface ChangeProxyRequest {
 }
 
 interface DelayRequest {
+  'group-name'?: string; // 可选，限定为代理组实际有效成员
   'proxy-name': string;
   timeout: number;
   'test-url': string;

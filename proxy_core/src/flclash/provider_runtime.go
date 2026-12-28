@@ -72,10 +72,10 @@ func allProxiesWithProviders(proxies map[string]C.Proxy, providers map[string]P.
 	return merged
 }
 
-// groupWithProviders：mihomo 代理组（Selector/URLTest/Fallback/LoadBalance）均实现此接口，
-// 用于在测速时按用户实际选中的代理组定位其绑定的供应商端点。
-type groupWithProviders interface {
-	Providers() []P.ProxyProvider
+// groupMembers uses the effective group membership, including mihomo filters,
+// excludes, static entries and the empty fallback, rather than raw providers.
+type groupMembers interface {
+	GetProxies(bool) []C.Proxy
 }
 
 func sameProxyEndpoint(a, b C.Proxy) bool {
@@ -88,66 +88,120 @@ func sameProxyEndpoint(a, b C.Proxy) bool {
 	return a.Adapter() == b.Adapter() && a.Addr() == b.Addr() && a.Type() == b.Type()
 }
 
-// lookupProxyForGroup：优先按代理组所属供应商解析节点，避免不同供应商的同名节点串组测速；
-// 未指定代理组时，若同名节点在多个外部供应商中存在不同端点，返回 "ambiguous" 而非误测另一端点。
+func matchProxyMember(proxies []C.Proxy, name string) (C.Proxy, string) {
+	var matched C.Proxy
+	for _, proxy := range proxies {
+		if proxy == nil || proxy.Name() != name {
+			continue
+		}
+		if matched == nil {
+			matched = proxy
+		} else if !sameProxyEndpoint(matched, proxy) {
+			return nil, "ambiguous"
+		}
+	}
+	if matched == nil {
+		return nil, "missing"
+	}
+	return matched, ""
+}
+
+// proxyIdentitySnapshot reports actual name collisions, not repeated references
+// to the same node. Only collision names need per-group histories on the wire.
+func proxyIdentitySnapshot(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) ([]string, map[string]map[string]C.Proxy) {
+	first := make(map[string]C.Proxy)
+	ambiguous := make(map[string]bool)
+	add := func(proxy C.Proxy) {
+		if proxy == nil {
+			return
+		}
+		name := proxy.Name()
+		if existing := first[name]; existing == nil {
+			first[name] = proxy
+		} else if !sameProxyEndpoint(existing, proxy) {
+			ambiguous[name] = true
+		}
+	}
+	for _, proxy := range proxies {
+		add(proxy)
+	}
+	for _, provider := range providers {
+		if provider == nil || provider.VehicleType() == P.Compatible {
+			continue
+		}
+		for _, proxy := range provider.Proxies() {
+			add(proxy)
+		}
+	}
+	names := make([]string, 0, len(ambiguous))
+	for name := range ambiguous {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	scoped := make(map[string]map[string]C.Proxy)
+	if len(names) == 0 {
+		return names, scoped
+	}
+	for name, group := range proxies {
+		if group == nil {
+			continue
+		}
+		gm, ok := group.Adapter().(groupMembers)
+		if !ok {
+			continue
+		}
+		members := gm.GetProxies(false)
+		// Single linear scan: omit ambiguous-in-the-same-group names rather than exposing wrong history.
+		matched := make(map[string]C.Proxy)
+		conflicting := make(map[string]bool)
+		for _, member := range members {
+			if member == nil || !ambiguous[member.Name()] {
+				continue
+			}
+			key := member.Name()
+			if existing := matched[key]; existing == nil {
+				matched[key] = member
+			} else if !sameProxyEndpoint(existing, member) {
+				conflicting[key] = true
+			}
+		}
+		for key := range conflicting {
+			delete(matched, key)
+		}
+		if len(matched) > 0 {
+			scoped[name] = matched
+		}
+	}
+	return names, scoped
+}
+
 func lookupProxyForGroup(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider, groupName string, proxyName string) (C.Proxy, string) {
 	if proxyName == "" {
 		return nil, "missing"
 	}
 	if groupName != "" {
-		if group := proxies[groupName]; group != nil {
-			if gp, ok := group.Adapter().(groupWithProviders); ok {
-				var matched C.Proxy
-				for _, provider := range gp.Providers() {
-					if provider == nil {
-						continue
-					}
-					for _, proxy := range provider.Proxies() {
-						if proxy == nil || proxy.Name() != proxyName {
-							continue
-						}
-						if matched == nil {
-							matched = proxy
-						} else if !sameProxyEndpoint(matched, proxy) {
-							return nil, "ambiguous"
-						}
-					}
-				}
-				if matched != nil {
-					return matched, ""
-				}
-			}
+		group := proxies[groupName]
+		if group == nil {
+			return nil, "missing"
 		}
-		if proxy := proxies[proxyName]; proxy != nil {
-			return proxy, ""
+		gm, ok := group.Adapter().(groupMembers)
+		if !ok {
+			return nil, "missing"
 		}
-		return nil, "missing"
+		return matchProxyMember(gm.GetProxies(false), proxyName)
 	}
-
+	// Legacy unscoped lookups are safe only when one actual identity matches.
+	candidates := []C.Proxy{}
 	if proxy := proxies[proxyName]; proxy != nil {
-		return proxy, ""
+		candidates = append(candidates, proxy)
 	}
-	var matched C.Proxy
-	for _, providerName := range sortedProviderNames(providers) {
-		provider := providers[providerName]
-		if provider.VehicleType() == P.Compatible {
+	for _, provider := range providers {
+		if provider == nil || provider.VehicleType() == P.Compatible {
 			continue
 		}
-		for _, proxy := range provider.Proxies() {
-			if proxy == nil || proxy.Name() != proxyName {
-				continue
-			}
-			if matched == nil {
-				matched = proxy
-			} else if !sameProxyEndpoint(matched, proxy) {
-				return nil, "ambiguous"
-			}
-		}
+		candidates = append(candidates, provider.Proxies()...)
 	}
-	if matched != nil {
-		return matched, ""
-	}
-	return nil, "missing"
+	return matchProxyMember(candidates, proxyName)
 }
 
 // lookupProxy：先按名称查顶层 proxies，再按确定性顺序查全部 proxy-providers 中的真实节点，

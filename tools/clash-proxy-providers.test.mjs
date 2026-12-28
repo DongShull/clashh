@@ -328,6 +328,11 @@ test('ProxyViewModel sends groupName for duplicate provider node names and isola
       if (method === RpcMethod.QueryProxyGroup) {
         return JSON.stringify({
           mode: 'rule',
+          ambiguousProxyNames: ['shared'],
+          scopedProxies: {
+            GroupA: { shared: {name:'shared',type:'Socks5',history:[{delay:21,time:Date.now()}]} },
+            GroupB: { shared: {name:'shared',type:'Socks5',history:[{delay:88,time:Date.now()}]} }
+          },
           proxies: {
             GroupA: { name: 'GroupA', type: 'Selector', now: 'shared', all: ['shared'] },
             GroupB: { name: 'GroupB', type: 'Selector', now: 'shared', all: ['shared'] },
@@ -377,6 +382,9 @@ test('ProxyViewModel sends groupName for duplicate provider node names and isola
   vm.client = client;
   await vm.queryGroups();
 
+  assert.deepEqual(vm.delayDisplay('shared', Date.now(), 'GroupA'), {state:'fresh',value:21});
+  assert.deepEqual(vm.delayDisplay('shared', Date.now(), 'GroupB'), {state:'fresh',value:88});
+  assert.deepEqual(vm.delayDisplay('shared', Date.now()), {state:'unknown',value:-1});
   await vm.testDelay('shared', 'GroupA');
   await vm.testDelay('shared', 'GroupB');
 
@@ -411,4 +419,75 @@ test('ConfigurationPage, ProxyProvidersSection, ProxyViewModel, and ClashVpnAbil
   assert.ok(vpnAbility.includes('case RpcMethod.UpdateProvider:'));
   assert.ok(vpnAbility.includes('updateExternalProvider'));
   assert.ok(vpnAbility.includes("'group-name'"));
+});
+
+test('independent: ordinary single physical node in two groups preserves core history', async () => {
+  const src = fs.readFileSync('entry/src/main/ets/viewmodel/ProxyViewModel.ets', 'utf8');
+  const body = stripTypeScriptTypes(src, { mode: 'strip' })
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
+    .replace(/\bexport\s+(?=(?:const|function|class)\b)/g, '');
+  const RpcMethod = { QueryProxyGroup: 3, HealthCheck: 6 };
+  const calls = [];
+  const client = {
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === RpcMethod.QueryProxyGroup) {
+        return JSON.stringify({
+          mode: 'rule',
+          ambiguousProxyNames: [],
+          proxies: {
+            GroupA: { name: 'GroupA', type: 'Selector', now: 'shared', all: ['shared'] },
+            GroupB: { name: 'GroupB', type: 'Selector', now: 'shared', all: ['shared'] },
+            shared: { name: 'shared', type: 'Socks5', history: [{ delay: 123, time: Date.now() }] }
+          }
+        });
+      }
+      if (method === RpcMethod.HealthCheck) {
+        const [name, groupName] = params;
+        if (name === 'shared' && groupName === 'GroupA') return JSON.stringify({ delay: 21, failure: 'ok' });
+        if (name === 'shared' && groupName === 'GroupB') return JSON.stringify({ delay: 88, failure: 'ok' });
+        return JSON.stringify({ delay: -1, failure: 'ambiguous' });
+      }
+      return '';
+    }
+  };
+  const { ProxyViewModel } = new Function(
+    'I18n',
+    'ClashClient',
+    'RpcMethod',
+    'isProxyGroup',
+    'ProfileRepository',
+    'ensureCoreProfile',
+    'waitForPreviewReadLease',
+    'releaseProfileLease',
+    'beginDelayProbeUse',
+    'endDelayProbeUse',
+    'saveRuntimeMode',
+    'notifyProxyModeChanged',
+    body + '; return { ProxyViewModel };'
+  )(
+    { t: (k) => k },
+    { getInstance: () => client },
+    RpcMethod,
+    (type) => type === 'Selector',
+    class {},
+    async () => client,
+    async () => 1,
+    () => {},
+    () => {},
+    () => {},
+    async () => {},
+    () => {}
+  );
+
+  const vm = new ProxyViewModel();
+  vm.client = client;
+  await vm.queryGroups();
+
+  const now=Date.now();
+  const actualA=vm.delayDisplay('shared',now,'GroupA'),actualB=vm.delayDisplay('shared',now,'GroupB');
+  assert.deepEqual(actualA,{state:'fresh',value:123});
+  assert.deepEqual(actualB,{state:'fresh',value:123});
+  await vm.testDelay('shared','GroupA');
+  assert.deepEqual(vm.delayDisplay('shared',Date.now(),'GroupB'),{state:'fresh',value:21});
 });

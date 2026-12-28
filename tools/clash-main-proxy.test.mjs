@@ -59,7 +59,7 @@ test('changing a leaf refreshes collapsed follower rows without changing the dir
   const view=structuredClone(groups);
   function refresh(){
     const result=plan(view,nodes,'rule','','');
-    data.update(result.groups,nodes,new Set(),'',()=>assert.fail(),result.routes);
+    data.update(result.groups,nodes,new Set(),new Set(),()=>assert.fail(),result.routes);
   }
   refresh();
   view[4].now='B';

@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/metacubex/mihomo/config"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,6 +27,7 @@ type stubProxyProvider struct {
 	updated     int
 }
 
+func (s *stubProxyProvider) Version() uint32            { return 1 }
 func (s *stubProxyProvider) Name() string               { return s.name }
 func (s *stubProxyProvider) Proxies() []C.Proxy         { return s.proxies }
 func (s *stubProxyProvider) Type() P.ProviderType       { return P.Proxy }
@@ -275,11 +280,83 @@ func TestLookupProxyForGroupDisambiguatesDuplicateProviderNodes(t *testing.T) {
 		t.Fatalf("unscoped unique node = (%v, %q), want 127.0.0.1:21003", got, reason)
 	}
 
-	// 顶层节点与缺失节点正常处理。
-	if got, reason := lookupProxyForGroup(proxies, providers, "GroupA", "DIRECT"); reason != "" || got != topDirect {
-		t.Fatalf("GroupA/DIRECT = (%v, %q), want DIRECT", got, reason)
+	// 顶层节点独立查询；非成员不能越过组边界。
+	if got, reason := lookupProxyForGroup(proxies, providers, "GroupA", "DIRECT"); got != nil || reason != "missing" {
+		t.Fatalf("GroupA/DIRECT not a member: (%v, %q)", got, reason)
+	}
+
+	if got, reason := lookupProxyForGroup(proxies, providers, "", "DIRECT"); reason != "" || got != topDirect {
+		t.Fatalf("DIRECT = (%v, %q), want DIRECT", got, reason)
 	}
 	if got, reason := lookupProxyForGroup(proxies, providers, "GroupA", "MISSING"); got != nil || reason != "missing" {
 		t.Fatalf("GroupA/MISSING = (%v, %q), want (nil, missing)", got, reason)
+	}
+}
+
+func TestLookupUsesEffectiveFilteredGroup(t *testing.T) {
+	home := t.TempDir()
+	old := C.Path.HomeDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(old)
+	for i, typ := range []string{"socks5", "http"} {
+		data := fmt.Sprintf("proxies:\n- {name: shared, type: %s, server: 127.0.0.1, port: %d}\n", typ, 21001+i)
+		if err := os.WriteFile(filepath.Join(home, fmt.Sprintf("p%d.yaml", i)), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := []byte("mode: rule\nproxy-providers:\n  a: {type: file, path: p0.yaml}\n  b: {type: file, path: p1.yaml}\nproxy-groups:\n- {name: Filtered, type: select, use: [a,b], exclude-type: HTTP}\nrules: ['MATCH,Filtered']\n")
+	cfg, err := config.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range cfg.Providers {
+		if err := pr.Initial(); err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := pr.(interface{ Close() error }); ok {
+			defer c.Close()
+		}
+	}
+	sel := cfg.Proxies["Filtered"].Adapter().(*outboundgroup.Selector)
+	members := sel.GetProxies(false)
+	if len(members) != 1 {
+		t.Fatalf("fixture not filtered: %v", members)
+	}
+	if err := sel.Set("shared"); err != nil {
+		t.Fatal(err)
+	}
+	actual := sel.Unwrap(nil, false).Addr()
+	got, reason := lookupProxyForGroup(cfg.Proxies, cfg.Providers, "Filtered", "shared")
+	t.Logf("actual filtered group members=%d, selected=%s; lookup=%v, reason=%s", len(members), actual, got, reason)
+	if got == nil || actual != got.Addr() {
+		t.Errorf("valid visible node in filtered group does not resolve to actual selected endpoint")
+	}
+}
+
+func TestProxyIdentitySnapshotOnlyActualCollisions(t *testing.T) {
+	a := mustSocksProxy(t, "shared", 21001)
+	b := mustSocksProxy(t, "shared", 21002)
+	single := mustSocksProxy(t, "single", 21003)
+	pa := &stubProxyProvider{name: "a", vehicleType: P.File, proxies: []C.Proxy{a, single}}
+	pb := &stubProxyProvider{name: "b", vehicleType: P.File, proxies: []C.Proxy{b, single}}
+	makeGroup := func(name string, p P.ProxyProvider) C.Proxy {
+		g, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: name}, outboundgroup.SelectorOption{}, nil, []P.ProxyProvider{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adapter.NewProxy(g)
+	}
+	proxies := map[string]C.Proxy{"A": makeGroup("A", pa), "B": makeGroup("B", pb), "single": single}
+	names, scoped := proxyIdentitySnapshot(proxies, map[string]P.ProxyProvider{"a": pa, "b": pb})
+	if len(names) != 1 || names[0] != "shared" || scoped["A"]["shared"] != a || scoped["B"]["shared"] != b || scoped["A"]["single"] != nil {
+		t.Fatalf("incorrect collision scope: %v %v", names, scoped)
+	}
+	if p, why := lookupProxyForGroup(proxies, map[string]P.ProxyProvider{"a": pa, "b": pb}, "", "single"); p != single || why != "" {
+		t.Fatalf("single repeated reference got %v %q", p, why)
+	}
+	// Top-level and supplier nodes with different identities must not silently alias.
+	proxies["shared"] = a
+	if p, why := lookupProxyForGroup(proxies, map[string]P.ProxyProvider{"b": pb}, "", "shared"); p != nil || why != "ambiguous" {
+		t.Fatalf("top/provider collision %v %q", p, why)
 	}
 }

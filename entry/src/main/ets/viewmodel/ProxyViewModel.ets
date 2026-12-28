@@ -18,6 +18,8 @@ import { notifyProxyModeChanged } from '../service/ProxyModeEvents';
 /** /proxies 响应结构 */
 interface ProxiesResponse {
   profileCacheKey?: string;
+  ambiguousProxyNames?: string[];
+  scopedProxies?: Record<string, Record<string, Proxy>>;
   proxies?: Record<string, Proxy>;
   mode?: string;
   matchTarget?: string;
@@ -660,6 +662,8 @@ export class ProxyViewModel {
   groups: ProxyGroup[] = [];
   /** 全部代理（含节点） */
   proxies: Record<string, Proxy> = {};
+  private ambiguousProxyNames: Set<string> = new Set();
+  private scopedProxies: Record<string, Record<string, Proxy>> = {};
   /**
    * 本次会话最近一次测速结果（毫秒，-1 表示探测失败、-2 表示 RPC 失败）。
    * 内核 /proxies 的 history 由测速协程异步写入，测速刚结束时可能还查不到；
@@ -674,8 +678,13 @@ export class ProxyViewModel {
   mode: string = 'rule';
   /** 搜索关键字 */
   keyword: string = '';
-  /** 测速中的节点 */
+  /** 实际待测的节点身份；相同节点的展示与结果共享。 */
   testing: Set<string> = new Set();
+  /** 组标题反馈与正在排队的节点请求分开管理。 */
+  testingGroups: Set<string> = new Set();
+  private activeGroupMembers: Map<string, Set<string>> = new Map();
+  private probeTasks: Map<string, Promise<number>> = new Map();
+  private probeClientPromise: Promise<ClashClient> | null = null;
   /** 展开的组 */
   expanded: Set<string> = new Set();
   /** 页面加载状态与可展示错误。 */
@@ -741,6 +750,8 @@ export class ProxyViewModel {
         this.delayBook.reset();
         this.groups = [];
         this.proxies = {};
+        this.ambiguousProxyNames.clear();
+        this.scopedProxies = {};
         this.expanded.clear();
         this.profileCacheKey = '';
         this.profileUid = store.current;
@@ -891,21 +902,9 @@ export class ProxyViewModel {
     return name !== 'REJECT' && name !== 'REJECT-DROP' && type !== 'Reject' && type !== 'RejectDrop';
   }
 
-  /** 判断节点名是否同时出现在多个代理组中；同名节点按组隔离结果，唯一节点同时兼容裸名读取。 */
-  private hasSharedMemberName(name: string): boolean {
-    let count = 0;
-    for (let i = 0; i < this.groups.length; i++) {
-      if (this.groups[i].all.includes(name)) {
-        count++;
-        if (count > 1) return true;
-      }
-    }
-    return false;
-  }
-
-  /** 同名节点出现在多个代理组时按组隔离存储键；普通唯一节点沿用裸名以兼容既有查询。 */
+  /** 仅隔离内核确认是不同对象的同名项；同一节点跨组引用共享历史。 */
   private storageKeyFor(name: string, groupName: string = ''): string {
-    return groupName.length > 0 && this.hasSharedMemberName(name) ? delayScopeKey(name, groupName) : name;
+    return groupName.length > 0 && this.ambiguousProxyNames.has(name) ? delayScopeKey(name, groupName) : name;
   }
 
   private recordDelayResult(name: string, groupName: string, delay: number, now: number): void {
@@ -964,24 +963,27 @@ export class ProxyViewModel {
     }
   }
 
-  /** Single-node test shares the same limit as group tests. */
-  async testDelay(name: string, groupName: string = ''): Promise<number> {
+  /** Register work synchronously so a second group joins an already queued probe. */
+  private enqueueProbe(name: string, groupName: string, run: number): Promise<number> {
     const key = this.storageKeyFor(name, groupName);
-    if (!this.canProbe(name) || this.delayBook.isTesting(key)) return this.localDelayOf(key);
+    const existing = this.probeTasks.get(key);
+    if (existing !== undefined) return existing;
     const token = this.delayBook.begin(key);
-    const run = this.delayGroupRun;
-    const guarded = this.context !== null;
-    if (guarded) beginDelayProbeUse();
-    this.syncTesting();
-    this.notify();
+    if (this.probeClientPromise === null) {
+      this.probeClientPromise = this.prepareProbeClient(run);
+    }
+    const preparation = this.probeClientPromise as Promise<ClashClient>;
+    const task = this.executeQueuedProbe(name, groupName, key, token, run, preparation);
+    this.probeTasks.set(key, task);
+    return task;
+  }
+
+  private async executeQueuedProbe(name: string, groupName: string, key: string, token: number,
+    run: number, preparation: Promise<ClashClient>): Promise<number> {
     try {
-      const client = await this.prepareProbeClient(run);
-      const result = await this.probeOne(name, token, client, groupName);
-      try {
-        if (run === this.delayGroupRun && client === this.client) await this.queryGroups();
-      } catch (_) {}
-      this.notify();
-      return result;
+      const client = await preparation;
+      if (run !== this.delayGroupRun || !this.delayBook.isPending(key, token)) return -1;
+      return await this.probeOne(name, token, client, groupName);
     } catch (_) {
       if (this.delayBook.finish(key, token, DELAY_PROBE_ERROR)) {
         this.recordDelayResult(name, groupName, DELAY_PROBE_ERROR, Date.now());
@@ -990,89 +992,130 @@ export class ProxyViewModel {
       }
       return this.localDelayOf(key);
     } finally {
+      if (run === this.delayGroupRun) {
+        this.probeTasks.delete(key);
+        if (this.probeTasks.size === 0) this.probeClientPromise = null;
+      }
+    }
+  }
+
+  private async refreshAfterProbes(run: number): Promise<void> {
+    try {
+      if (run === this.delayGroupRun && this.probeTasks.size === 0) await this.queryGroups();
+    } catch (_) {
+      // Keep independently obtained measurements when the final read fails.
+    }
+    if (run === this.delayGroupRun) this.notify();
+  }
+
+  /** Single-node and group tests share the same identity queue and six native slots. */
+  async testDelay(name: string, groupName: string = ''): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
+    if (!this.canProbe(name)) return this.localDelayOf(key);
+    const existing = this.probeTasks.get(key);
+    if (existing !== undefined) return existing;
+    const run = this.delayGroupRun;
+    const guarded = this.context !== null;
+    if (guarded) beginDelayProbeUse();
+    try {
+      const task = this.enqueueProbe(name, groupName, run);
+      this.syncTesting();
+      this.notify();
+      const result = await task;
+      await this.refreshAfterProbes(run);
+      return result;
+    } finally {
       if (guarded) endDelayProbeUse();
     }
   }
 
-  testingGroup: string = '';
-
-  /** Rolling workers release each result as it arrives; only individual probes can fail. */
+  /** Multiple groups may queue concurrently. Overlapping identities join the same pending work. */
   async testGroup(group: ProxyGroup): Promise<void> {
-    if (this.testingGroup.length > 0) return;
+    if (this.testingGroups.has(group.name) || this.activeGroupMembers.has(group.name)) return;
     const names: string[] = [];
-    const keys: string[] = [];
-    const seen: Set<string> = new Set();
+    const keys: Set<string> = new Set();
     for (const name of group.all) {
       const key = this.storageKeyFor(name, group.name);
-      if (this.canProbe(name) && !seen.has(name) && !this.delayBook.isTesting(key)) {
-        seen.add(name);
+      if (this.canProbe(name) && !keys.has(key)) {
         names.push(name);
-        keys.push(key);
+        keys.add(key);
       }
     }
     if (names.length === 0) return;
-    const run = ++this.delayGroupRun;
-    const token = this.delayBook.beginMany(keys);
+    const run = this.delayGroupRun;
     const guarded = this.context !== null;
     if (guarded) beginDelayProbeUse();
-    let client = this.client;
-    this.testingGroup = group.name;
-    this.syncTesting();
-    this.notify();
-    let nextIndex: number = 0;
-    const worker = async (): Promise<void> => {
-      while (run === this.delayGroupRun && client === this.client && nextIndex < names.length) {
-        const name = names[nextIndex++];
-        await this.probeOne(name, token, client, group.name);
-      }
-    };
-    const workers: Promise<void>[] = [];
+    // A later partially overlapping batch also reuses measurements that
+    // already finished in an ongoing group. A fully finished group can be retested.
+    const covered: Set<string> = new Set();
+    this.activeGroupMembers.forEach((members: Set<string>) => {
+      members.forEach((key: string) => covered.add(key));
+    });
+    const reuseCovered = Array.from(keys).some((key: string) => !covered.has(key) || this.delayBook.isTesting(key));
+    this.activeGroupMembers.set(group.name, keys);
     try {
-      client = await this.prepareProbeClient(run);
-      const count = Math.min(DELAY_PROBE_CONCURRENCY, names.length);
-      for (let i = 0; i < count; i++) workers.push(worker());
-      await Promise.all(workers);
-    } catch (_) {
-      // Startup failure is an RPC/core failure, not a node timeout.
+      const tasks: Promise<number>[] = [];
+      for (const name of names) {
+        const key = this.storageKeyFor(name, group.name);
+        if (reuseCovered && covered.has(key) && !this.probeTasks.has(key)) continue;
+        tasks.push(this.enqueueProbe(name, group.name, run));
+      }
+      this.syncTesting();
+      this.notify();
+      await Promise.all(tasks);
     } finally {
-      if (guarded) endDelayProbeUse();
       if (run === this.delayGroupRun) {
-        // A replacement client or cancelled profile must not leave a spinner behind.
-        for (let i = 0; i < names.length; i++) {
-          if (this.delayBook.finish(keys[i], token, DELAY_PROBE_ERROR)) {
-            this.recordDelayResult(names[i], group.name, DELAY_PROBE_ERROR, Date.now());
-          }
-        }
-        this.testingGroup = '';
+        this.activeGroupMembers.delete(group.name);
         this.syncTesting();
         this.notify();
-        try {
-          if (client === this.client) await this.queryGroups();
-        } catch (_) {
-          // Do not overwrite measured results when the final read fails.
-        }
-        this.notify();
+        await this.refreshAfterProbes(run);
       }
+      if (guarded) endDelayProbeUse();
     }
   }
 
   /** Stop scheduling on page departure/profile switch. Already-started probes may finish in the core. */
   cancelDelayTests(): void {
-    const changed = this.testingGroup.length > 0 || this.testing.size > 0;
+    const changed = this.testingGroups.size > 0 || this.testing.size > 0;
     ++this.delayGroupRun;
     this.delayBook.cancelPending();
-    this.testingGroup = '';
+    this.probeTasks.clear();
+    this.probeClientPromise = null;
+    this.activeGroupMembers.clear();
     this.syncTesting();
     if (changed) this.notify();
   }
 
   private syncTesting(): void {
-    const keys = this.delayBook.testingKeys();
-    const next: Set<string> = new Set();
-    for (let i = 0; i < keys.length; i++) {
-      next.add(keys[i]);
+    const pending: Set<string> = new Set(this.delayBook.testingKeys());
+    this.testing = pending;
+    const covered: Set<string> = new Set();
+    const groups: Set<string> = new Set();
+    this.activeGroupMembers.forEach((keys: Set<string>, name: string) => {
+      let hasPending = false;
+      keys.forEach((key: string) => {
+        covered.add(key);
+        if (pending.has(key)) hasPending = true;
+      });
+      if (hasPending) groups.add(name);
+    });
+    // Identical groups (or fully covered subsets) follow the same batch instead
+    // of exposing a clickable button that would issue duplicate measurements.
+    if (covered.size > 0) {
+      for (const group of this.groups) {
+        if (groups.has(group.name)) continue;
+        let allCovered = true;
+        let hasPending = false;
+        for (const name of group.all) {
+          if (!this.canProbe(name)) continue;
+          const key = this.storageKeyFor(name, group.name);
+          if (!covered.has(key)) { allCovered = false; break; }
+          if (pending.has(key)) hasPending = true;
+        }
+        if (allCovered && hasPending) groups.add(group.name);
+      }
     }
-    this.testing = next;
+    this.testingGroups = groups;
   }
 
   private localDelayOf(name: string): number {
@@ -1085,12 +1128,13 @@ export class ProxyViewModel {
    */
   delayDisplay(name: string, now: number, groupName: string = ''): DelayDisplay {
     if (!this.canProbe(name)) return { state: 'unknown', value: -1 };
-    const shared = groupName.length > 0 && this.hasSharedMemberName(name);
+    const ambiguous = this.ambiguousProxyNames.has(name);
+    if (ambiguous && groupName.length === 0) return { state: 'unknown', value: -1 };
     const lookupKey = this.storageKeyFor(name, groupName);
-    const proxy = this.proxies[name];
+    const proxy = ambiguous ? this.scopedProxies[groupName]?.[name] : this.proxies[name];
     let historyDelay: number | undefined = undefined;
     let historyTime: number | string | undefined = undefined;
-    if (!shared && proxy !== undefined && proxy.history !== undefined && proxy.history.length > 0) {
+    if (proxy !== undefined && proxy.history !== undefined && proxy.history.length > 0) {
       const last = proxy.history[proxy.history.length - 1];
       historyDelay = last.delay;
       historyTime = last.time;
@@ -1160,6 +1204,18 @@ export class ProxyViewModel {
       this.cancelDelayTests();
       this.delayBook.reset();
     }
+    const nextAmbiguous = new Set<string>(data.ambiguousProxyNames ?? []);
+    // A provider refresh may change which names need scoping. Never write a
+    // late result using an identity rule different from the one at launch.
+    if (nextAmbiguous.size !== this.ambiguousProxyNames.size ||
+      Array.from(nextAmbiguous).some((name: string) => !this.ambiguousProxyNames.has(name))) {
+      this.delays = {};
+      this.delayAt = {};
+      this.cancelDelayTests();
+      this.delayBook.reset();
+    }
+    this.ambiguousProxyNames = nextAmbiguous;
+    this.scopedProxies = data.scopedProxies ?? {};
     this.proxies = proxyMap;
     this.profileCacheKey = nextProfileKey;
     this.matchTarget = data.matchTarget ?? '';

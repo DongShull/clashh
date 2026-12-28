@@ -235,9 +235,13 @@ func GetVpnOptions() string {
 // handleGetProxies：获取代理列表（JSON，包含 proxy-providers 中的真实节点）
 func handleGetProxies() string {
 	// adapter.Proxy 自带 MarshalJSON，可完整输出代理组的 now/all、节点历史与能力信息。
+	proxies, providers := tunnel.Proxies(), tunnel.Providers()
+	ambiguous, scoped := proxyIdentitySnapshot(proxies, providers)
 	data, _ := json.Marshal(map[string]any{
-		"proxies": allProxiesWithProviders(tunnel.Proxies(), tunnel.Providers()),
-		"mode":    tunnel.Mode().String(),
+		"proxies":             allProxiesWithProviders(proxies, providers),
+		"mode":                tunnel.Mode().String(),
+		"ambiguousProxyNames": ambiguous,
+		"scopedProxies":       scoped,
 	})
 	return string(data)
 }
