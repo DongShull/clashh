@@ -1,8 +1,17 @@
-# 从 0 到真机安装：自动构建、签名与安装指南（模型执行参考）
+# 从 0 到真机安装：自动构建、签名与安装指南（开发者命令行参考）
 
 > 面向需要在本机完成「克隆源码 → 准备工具链 → 编译内核 → 构建 HAP → 自动签名 → 安装到 HarmonyOS 真机」的模型与自动化脚本。
 > 本文记录已实际验证的流程与踩坑点；命令以 macOS + DevEco Studio 26.0.1（SDK 26.0.1 / hvigor 6.26.22）为基准，其他版本按实际路径调整。
 > 不要把任何签名材料、口令、华为账号 token、订阅链接写入 Git 或日志。
+
+本分支面向 HarmonyOS 7 API 26 ARM64 PC / 2in1 的开发者预览，先检出：
+
+```bash
+git clone --branch main https://github.com/LanceC417/clashh.git
+cd clashh
+```
+
+当前统一版本 v0.4.0 / 1000015；勿覆盖更高版本或卸载存有真实数据的同包名应用。多设备时对每个 hdc 操作显式指定 `hdc -t <serial>`，并先核对目标是 PC 测试设备。模拟器仅用于部分功能与 UI 验证。
 
 ## 0. 快速决策
 
@@ -95,6 +104,13 @@ file "$SO"                               # ELF 64-bit LSB shared object, ARM aar
 "$GO_OHOS" version -m "$SO" | head -20
 # 应看到：go1.26.5、path clashh/core、-buildmode=c-shared、-tags=ohos,with_gvisor、GOOS=openharmony、GOARCH=arm64
 nm -D --defined-only "$SO" | grep InitializeModule
+```
+
+回到仓库根目录，在确认内核从当前源码构建后运行：
+```bash
+cd "$CLASHH_ROOT"
+python3 scripts/check-desktop-native-artifact.py --record
+python3 scripts/check-desktop-native-artifact.py
 ```
 
 ## 4. 准备 HAP 工程配置与依赖

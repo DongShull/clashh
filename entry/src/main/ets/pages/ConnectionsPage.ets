@@ -1,4 +1,5 @@
 import { PAGE_FADE_MS } from '../common/PageTransition';
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { showClashToast } from '../common/ClashPopup';
 // ConnectionsPage：连接管理 + 网络诊断。
 //
@@ -406,15 +407,15 @@ export struct ConnectionsPage {
         }
         .padding({ left: 12, right: 12, top: 12, bottom: 24 })
         .width('100%')
-        .constraintSize({ maxWidth: 960 })
+        .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 960 })
         .layoutWeight(1)
-        .scrollBar(BarState.Off)
+        .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
     }
     .onShown(() => this.setPageShown(true))
     .onHidden(() => this.setPageShown(false))
     .title($r('app.string.connections_title'), this.destinationTitle)
-    .menus([{
+    .menus(DESKTOP_DEVICE ? [] : [{
       value: $r('app.string.common_refresh'),
       symbolIcon: this.refreshIcon,
       isEnabled: this.kernelConnected,

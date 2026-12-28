@@ -1,6 +1,6 @@
 # ClashH API 协议
 
-ClashH 的接口分为两层：
+适用：桌面适配分支。ClashH 的接口分为两层（桌面本地宿主与 VPN 扩展共用 RPC 契约）：
 
 - **NAPI**：VPN 扩展进程内的 ArkTS 代码直接调用 `libflclash.so`（mihomo 内核 + Go 适配层）。
   声明文件为 `proxy_core/src/main/cpp/types/libflclash/Index.d.ts`，导出注册在
@@ -76,8 +76,10 @@ ClashH 的接口分为两层：
 
 | 函数 | 签名 | 说明 |
 | --- | --- | --- |
-| `startLog` | `(callback: (message, value) => void) => void` | 注册日志回调；`value` 为 `LogInfo` JSON |
-| `stopLog` | `() => void` | 停止日志回调 |
+| `startLog` | `() => void` | 启用原生有界日志缓冲 |
+| `drainLogs` | `(maxItems?: number, maxBytes?: number) => string` | 同步拉取并移除日志条目，返回 JSON 数组字符串 |
+| `updateProvider` | `(name: string) => Promise<void>` | 调用内核真实资源更新，仅成功时完成 |
+| `stopLog` | `() => void` | 停止订阅并清空原生缓冲 |
 | `startIpc` | `(path: string) => void` | 启动 Go 侧 Unix socket IPC 服务（旧路径，当前无 ArkTS 调用点） |
 
 ### 1.6 未声明的 Go 导出
@@ -178,7 +180,7 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 值 | 方法 | 参数 | 结果 | 状态 |
 | --- | --- | --- | --- | --- |
 | 0 | QueryTrafficNow | `[]` | `TrafficInfo` JSON | 实现 |
-| 1 | QueryTunnelState | `[]` 或 `['core-only']` | `TunnelStateResponse`；`core-only` 时仅 `{running}` | 实现 |
+| 1 | QueryTunnelState | `[]` 或 `['core-only']` | `TunnelStateResponse`；`core-only` 时返回 `{running,localRunning}` | 实现 |
 | 2 | QueryTrafficTotal | `[]` | `TotalTrafficInfo` JSON | 实现 |
 | 3 | QueryProxyGroup | `[]` | `ProxiesEnvelope`（`{proxies, mode}`） | 实现 |
 | 4 | QueryProviders | `[]` | 外部 provider 列表 JSON | 实现 |
@@ -189,7 +191,7 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 9 | QueryConnections | `[]` 或 `['with-monthly']` | `ConnectionsResponse`；`with-monthly` 时返回 `TrafficAccountingSample` | 实现 |
 | 10 | CloseConnection | `[id]` | `{"status":"ok"}` | 实现 |
 | 11 | ClearConnections | `[]` | `{"status":"ok"}` | 实现 |
-| 12 | Load | `[profileId]` | `updateConfig` 的成功结果 | 实现（串行） |
+| 12 | Load | `[profileId, ruleEnvelope?]` | `updateConfig` 的成功结果 | 实现（串行） |
 | 13 | StartClash | `[]` | `{"status":"ok","running":true}` | 实现（串行） |
 | 14 | StopClash | `[]` | `{"status":"ok"}` | 实现（串行） |
 | 15 | ValidConfig | `[yaml]` | 校验结果 JSON | 实现 |
@@ -212,6 +214,14 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 32 | HealthCheckBatch | `[namesJson]` | 延迟结果数组 JSON | 实现 |
 | 33 | GetVersion | `[]` | `{"version":"..."}` | 实现 |
 | 34 | GetMemory | `[]` | `MemoryInfo` JSON | 实现 |
+| 35 | StartLocalProxy | `[]` | 本地监听器状态 JSON（含 running、profileId、startedAt、mixedPort、listenAddress） | 桌面宿主；真实协议握手自检 |
+| 36 | StopLocalProxy | `[]` | 本地监听器状态 JSON | 桌面宿主；停止监听而不销毁内核 |
+| 37 | PreviewProfile | `[profileId, ruleEnvelope, optionsJson]` | DesktopConfigPreview JSON | 仅 2in1，只准备请求不加载 |
+| 38 | QueryAppliedProfile | `[]` | DesktopConfigPreview JSON | 仅 2in1，最近成功下发请求 |
+| 35 | StartLocalProxy | `[]` | 本地监听器状态 JSON（含 running、profileId、startedAt、mixedPort、listenAddress） | 桌面宿主；真实协议握手自检 |
+| 36 | StopLocalProxy | `[]` | 本地监听器状态 JSON | 桌面宿主；停止监听而不销毁内核 |
+| 37 | PreviewProfile | `[profileId, ruleEnvelope, optionsJson]` | DesktopConfigPreview JSON | 仅 2in1，只准备请求不加载 |
+| 38 | QueryAppliedProfile | `[]` | DesktopConfigPreview JSON | 仅 2in1，最近成功下发请求 |
 
 `Load`、`StartClash`、`StopClash`、`SetOptionState`、`SetSystemDns`、`ChangeProxy` 会修改
 内核或配置状态，由 `ClashVpnAbility` 的串行队列处理；其余方法与它们并发执行。
@@ -277,3 +287,8 @@ Go IPC，必须与本章的分帧、限长、错误码和 `key` 语义保持一�
 
 停止时依次执行 `stopLog` → `pauseSocketProtection` → `stopTun` → `stopListener` → 系统
 `stopVpn`；扩展销毁时 `SocketProxyService.destroy()` 关闭 socket 并释放连接状态。
+
+
+### 电脑扩展接口
+
+本地监听器与 TUN 状态独立，QueryTunnelState 完整响应含 configRevision、localRunning、localStartedAt、localMixedPort；电脑配置覆写预览与最近成功下发状态仍受真实核心返回约束。日志使用有界原生缓冲。供应商更新与节点测速沿用主线的共享、脱敏与分组作用域契约。

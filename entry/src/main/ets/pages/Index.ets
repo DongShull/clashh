@@ -7,6 +7,8 @@ import { HomePage } from './HomePage';
 import { ConfigurationPage } from './ConfigurationPage';
 import { MorePage } from './MorePage';
 import { I18n } from 'proxy_core';
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
+import { DESKTOP_RAIL_WIDTH, desktopOverviewWidth, desktopProxyWidth, useDesktopRail, useDesktopSplit } from '../common/DesktopLayout';
 
 /** 本版只展示首页、配置、工具。 */
 const TAB_HOME = 0;
@@ -34,6 +36,7 @@ struct Index {
   @State private outgoingIndex: number = -1;
   @State private paintedIndex: number = TAB_HOME;
   private switchEpoch: number = 0;
+  @State private desktopWindowWidth: number = 0;
   @State private configDestinationVisible: boolean = false;
   @State private toolDestinationVisible: boolean = false;
   @State private dockSafeAreaExtension: number = 0;
@@ -60,6 +63,7 @@ struct Index {
 
   private dockClearance(): number {
     // 页面已经自己计入滚动视口的底部安全区；这里只给 Dock 侵入安全内容区的高度。
+    if (this.desktopRail()) return 20;
     return Math.max(0, DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + DOCK_CONTENT_GAP - this.dockSafeAreaExtension);
   }
 
@@ -86,7 +90,23 @@ struct Index {
     return Math.min(DOCK_ITEM_WIDTH, Math.floor((this.dockWidth() - 24) / 3));
   }
 
+  private desktopRail(): boolean {
+    return useDesktopRail(DESKTOP_DEVICE, this.desktopWindowWidth);
+  }
+
+  private desktopSplit(): boolean {
+    return useDesktopSplit(DESKTOP_DEVICE, this.desktopWindowWidth);
+  }
+
+  private measureWindow(area: Area): void {
+    const width = Math.floor(Number.parseFloat('' + area.width));
+    if (Number.isFinite(width) && width > 0 && width !== this.desktopWindowWidth) {
+      this.desktopWindowWidth = width;
+    }
+  }
+
   private showDock(): boolean {
+    if (this.desktopRail()) return false;
     return this.currentIndex === TAB_HOME ||
       (this.currentIndex === TAB_CONFIG && !this.configDestinationVisible) ||
       (this.currentIndex === TAB_TOOLS && !this.toolDestinationVisible);
@@ -184,12 +204,58 @@ struct Index {
     })
   }
 
+  @Builder
+  private DesktopNavItem(index: number, icon: Resource, label: Resource, labelKey: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        SymbolGlyph(icon).fontSize(20)
+          .fontColor([this.currentIndex === index ? $r('app.color.brand_text') : $r('sys.color.font_secondary')])
+        Text(label).fontSize(15)
+          .fontWeight(this.currentIndex === index ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.currentIndex === index ? $r('app.color.brand_text') : $r('sys.color.font_primary'))
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .height(46).width('100%').padding({ left: 12, right: 12 })
+    .borderRadius(12)
+    .backgroundColor(this.currentIndex === index ? $r('app.color.selected_background') : Color.Transparent)
+    .accessibilityText(label)
+    .accessibilityDescription(I18n.t('tab_switch_desc', I18n.t(labelKey)))
+    .accessibilitySelected(this.currentIndex === index)
+    .focusable(true)
+    .onClick(() => { this.switchTab(index); })
+  }
+
+  @Builder
+  private DesktopRail() {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        Image($r('app.media.clashh_logo')).width(32).height(32).objectFit(ImageFit.Contain)
+        Text('ClashH').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+      }.height(56).width('100%').padding({ left: 8 })
+      this.DesktopNavItem(TAB_HOME, $r('sys.symbol.house_fill'), $r('app.string.tab_home'), 'tab_home')
+      this.DesktopNavItem(TAB_CONFIG, $r('sys.symbol.doc_text_fill'), $r('app.string.tab_config'), 'tab_config')
+      this.DesktopNavItem(TAB_TOOLS, $r('sys.symbol.square_grid_2x2'), $r('app.string.tab_more'), 'tab_more')
+      Blank()
+    }
+    .width(DESKTOP_RAIL_WIDTH).height('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 16 })
+    .backgroundColor($r('sys.color.comp_background_primary'))
+    .border({ width: { right: 1 }, color: $r('sys.color.comp_divider') })
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Stack({ alignContent: Alignment.Top }) {
+      Row() {
+        if (this.desktopRail()) { this.DesktopRail() }
+        Stack({ alignContent: Alignment.Top }) {
         HomePage({
           active: this.currentIndex === TAB_HOME,
           dockClearance: this.dockClearance(),
+          desktopSplit: this.desktopSplit(),
+          desktopOverviewWidth: desktopOverviewWidth(this.desktopWindowWidth),
+          desktopProxyWidth: desktopProxyWidth(this.desktopWindowWidth),
+          desktopRail: this.desktopRail(),
           onGoConfig: () => { this.switchTab(TAB_CONFIG); }
         })
           .visibility(this.currentIndex === TAB_HOME || this.outgoingIndex === TAB_HOME ? Visibility.Visible : Visibility.None)
@@ -210,9 +276,12 @@ struct Index {
           .visibility(this.currentIndex === TAB_TOOLS || this.outgoingIndex === TAB_TOOLS ? Visibility.Visible : Visibility.None)
           .hitTestBehavior(this.currentIndex === TAB_TOOLS ? HitTestMode.Default : HitTestMode.None)
           .opacity(this.paintedIndex === TAB_TOOLS ? 1 : 0)
+        }
+        .layoutWeight(1).height('100%')
+        .onAreaChange((_: Area, area: Area) => { this.dockViewport.measureSafe(area); })
       }
       .width('100%').height('100%')
-      .onAreaChange((_: Area, area: Area) => { this.dockViewport.measureSafe(area); })
+      .onAreaChange((_: Area, area: Area) => { this.measureWindow(area); })
 
       if (this.showDock()) {
         // HMTrans 整个窗口为布局全屏；这里仅给 Dock 同样的底边，不改页面顶部和弹窗。

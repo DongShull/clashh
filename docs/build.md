@@ -1,5 +1,7 @@
 # 从源码构建与运行
 
+本指南适用于 main v0.4.0 / 1000015，统一支持手机、平板及 API 26 PC / 2in1。
+
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
 > [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 如需自行编译，请先查看[内核版本与补丁](../kernel/README.md)。
@@ -17,14 +19,14 @@
 | go-ohos | 社区移植版 v1.26.5-beta1，见[构建步骤](guide/zero-to-device-install.md) | 支持 openharmony/arm64 |
 | Git | 任意较新版本 | 初始化内核时需要访问 GitHub |
 | Python | Python 3 | 生成鸿蒙 TUN 编译时的依赖 overlay |
-| 测试设备 | HarmonyOS ARM64 真机（可选） | VPN/TUN 只能在真机验证；模拟器不足以验证 VPN |
+| 测试设备 | HarmonyOS 7 API 26 ARM64 PC / 2in1（模拟器可用于界面及本地代理） | 物理设备验收仍必需；模拟器不证明真实 TUN 路由 |
 
 Go 模块最低版本为 1.25，宿主 CI 使用 1.26.x。鸿蒙构建使用[指定的工具链源码](../kernel/README.md)，请勿复用旧版预编译库。
 
 ## 2. 获取源码并初始化内核
 
 ```bash
-git clone https://github.com/LanceC417/clashh.git
+git clone --branch main https://github.com/LanceC417/clashh.git
 cd clashh/proxy_core/src/flclash
 ./init_core.sh
 ```
@@ -81,6 +83,15 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 - 构建脚本先将锁定依赖导入临时 vendor 目录，再用 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
 - 构建成功后请按下一节核对实际内核产物。
 
+从仓库根目录运行（仅对当前源码重新构建的产物记录）：
+
+```bash
+python3 scripts/check-desktop-native-artifact.py --record
+python3 scripts/check-desktop-native-artifact.py
+```
+
+桌面桥使用新的 NAPI 日志轮询和 Provider 更新方法，禁止复用旧预编译库。
+
 ## 4. 校验产物
 
 从 `clashh/proxy_core/src/flclash` 目录执行：
@@ -117,7 +128,9 @@ go version -m /tmp/hap-libflclash.so
 3. 在 **File → Project Structure → Signing Configs** 配置自动签名或导入本地调试证书，
    本机签名配置可由 DevEco 保存到忽略的 `.sign/sign-config.json5` 或 `build-profile.json5`。真机必须选择 `development + debug` 并绑定调试 Profile；市场包使用 `default + release` 并绑定独立发布 Profile；
 4. 等待依赖同步完成，选择 `entry`，点击 **Run**；
-5. 首次打开配置页导入配置，点击卡片选中所需配置，回到首页点击连接，按系统提示授予 VPN 权限。
+5. 选择 API 26 PC / 2in1 目标设备。首次同意隐私政策后，在「配置」导入测试配置并设为当前；在「概览」选择 TUN 或本地代理。TUN 需系统 VPN 授权，本地代理需要目标应用主动使用回环端口。
+
+**注意版本冲突**：当前统一 v0.4.0 / 1000015，共用 com.clashh.app，升级须签名一致；不能强行降级。独立测试环境优先，不卸载个人数据。
 
 签名材料只保留在本机，不要提交。提交前可运行只读检查：
 
@@ -129,7 +142,9 @@ go version -m /tmp/hap-libflclash.so
 
 ```bash
 # 从仓库根目录，使用 Node.js 24
-node --test tools/*.test.mjs
+node --test tools/*.test.mjs scripts/privacy-policy.test.mjs
+python3 scripts/check-privacy-policy.py
+python3 scripts/check-desktop-native-artifact.py
 bash scripts/check-no-secrets.sh
 ```
 

@@ -346,8 +346,8 @@ func sanitizeProviderError(err error) string {
 // refreshExternalProvider：查找并刷新指定的外部代理供应商。成功返回空串，失败返回脱敏错误文本。
 func refreshExternalProvider(providers map[string]P.ProxyProvider, name string) string {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return "provider name required"
+	if !validNativeID(trimmed) {
+		return "provider name required or invalid"
 	}
 	p := providers[trimmed]
 	if p == nil || p.VehicleType() == P.Compatible {

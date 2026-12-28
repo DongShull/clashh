@@ -1,5 +1,7 @@
 # ClashH 官网
 
+> 正式站由 main 部署。电脑分支同步维护邀测入口、预览截图与真机清单，两条分支各自保留原有隐私政策。
+
 主仓库 `website/` 下的 ClashH 产品官网，基于 Vue 3 + Vite 构建的单页落地页：
 
 - [鸿蒙电脑邀测](https://clashh.yopu.dev/#desktop)使用电脑分支 docs/screenshots/desktop 下的六张模拟器截图，提供指定版本下载、自签说明、真机清单与 GitHub 反馈表。发版时同步核对 src/data/content.js、版本文案、截图及两条分支的 README。

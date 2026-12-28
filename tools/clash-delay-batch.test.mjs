@@ -295,3 +295,12 @@ test('later overlapping group reuses results already completed in a still-runnin
   const measured=f.calls.filter(c=>c.method===methods.HealthCheck).map(c=>c.params[0]);
   assert.deepEqual(measured.sort(),['node-0','node-1','node-2']);
 });
+
+test('desktop group summary consumes exact current run tokens, not stale history or REJECT',async()=>{
+  const f=fixture(async(_method,params)=>JSON.stringify({delay:params[0]==='node-0'?13:0,failure:params[0]==='node-0'?'ok':params[0]==='node-1'?'timeout':'dns'}),3);
+  const result=await f.vm.testGroup(f.group);
+  assert.deepEqual(result,{'DIRECT':-2,'node-0':13,'node-1':-1,'node-2':-2});
+  assert.equal(Object.hasOwn(result,'REJECT'),false);
+  f.vm.cancelDelayTests();
+  assert.equal(f.vm.testing.size,0);
+});

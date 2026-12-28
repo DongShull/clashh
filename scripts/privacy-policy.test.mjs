@@ -22,14 +22,14 @@ export const inspect = () => ({ value, persisted, writes });
 }
 
 test('fresh install and stale version remain gated; reading failure is fail-closed', async () => {
-  for (const n of [0, 2]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
-  assert.equal((await harness(1, false, true)).hasAcceptedPrivacy({}), false);
+  for (const n of [0, 1, 3]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
+  assert.equal((await harness(2, false, true)).hasAcceptedPrivacy({}), false);
 });
 test('explicit accept persists current version; re-open is authorized', async () => {
   const h = await harness();
   assert.equal(h.hasAcceptedPrivacy({}), false);
   await h.acceptPrivacy({});
-  assert.deepEqual(h.inspect(), { value: 1, persisted: 1, writes: 1 });
+  assert.deepEqual(h.inspect(), { value: 2, persisted: 2, writes: 1 });
   assert.equal(h.hasAcceptedPrivacy({}), true);
 });
 test('flush rejection leaves the gate closed and can retry', async () => {
@@ -40,7 +40,7 @@ test('flush rejection leaves the gate closed and can retry', async () => {
 });
 test('entry chooses consent before mounting Index; complete policy is reused and decline has no route', () => {
   const a = read('entryability/EntryAbility.ets'), v = read('components/PrivacyPolicyView.ets');
-  assert.match(a, /loadContent\((?:this\.privacyAccepted|hasAcceptedPrivacy\(this\.context\)) \? 'pages\/Index' : 'pages\/PrivacyConsent'/);
+  assert.match(a, /loadContent\((?:this\.privacyAccepted|hasAcceptedPrivacy\(this\.context\)) \? \(this\.desktopDesignPreview \? 'pages\/DesktopShell' : 'pages\/Index'\) : 'pages\/PrivacyConsent'/);
   assert.match(read('pages/PrivacyConsent.ets'), /PrivacyPolicyView\(\{ consent: true \}\)/);
   assert.match(read('pages/PrivacyPolicy.ets'), /PrivacyPolicyView\(\{ consent: false \}\)/);
   assert.ok(v.indexOf('await acceptPrivacy(context)') < v.indexOf('if (!hasAcceptedPrivacy(context))'));

@@ -1,5 +1,5 @@
 export const REPO_URL = 'https://github.com/LanceC417/clashh';
-const desktopBranch = 'feat/desktop-adaptation';
+const desktopBranch = 'main';
 const desktopDocs = REPO_URL + '/blob/' + desktopBranch + '/docs/guide/';
 const previewVersion = 'v0.2.1';
 export const DESKTOP = {

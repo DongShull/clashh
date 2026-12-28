@@ -41,8 +41,8 @@ const image = (view) => '/previews/desktop/' + view[1] + '.jpeg';
         </figure>
       </div>
       <ol class="steps">
-        <li><h3>准备测试设备</h3>旧预览包未包含分支最新依赖修复，建议从电脑分支自行构建。与手机版共用包名，请备份并独立测试，避免降级覆盖。<a :href="DESKTOP.install">构建和签名指南 ↗</a></li>
-        <li><h3>试试日常场景</h3>模拟器已验证部分窗口交互与本地代理。请在真机上测试 TUN 授权和路由、休眠唤醒、切换网络以及断开后的恢复。<a :href="DESKTOP.source">查看电脑分支 ↗</a></li>
+        <li><h3>准备测试设备</h3>历史预览包未包含统一主线修复，建议从 main 自行构建。与手机版共用包名，请备份并独立测试，避免降级覆盖。<a :href="DESKTOP.install">构建和签名指南 ↗</a></li>
+        <li><h3>试试日常场景</h3>模拟器已验证部分窗口交互与本地代理。请在真机上测试 TUN 授权和路由、休眠唤醒、切换网络以及断开后的恢复。<a :href="DESKTOP.source">查看统一主线 ↗</a></li>
         <li><h3>告诉我们结果</h3>请注明设备型号、系统版本、构建号和复现步骤。GitHub 反馈公开可见，请勿提交订阅、真实 IP、凭据或原始日志。<a :href="DESKTOP.feedback">提交真机反馈 ↗</a></li>
       </ol>
     </div>

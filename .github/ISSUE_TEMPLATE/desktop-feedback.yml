@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请参考[真机验收清单](https://github.com/LanceC417/clashh/blob/feat/desktop-adaptation/docs/guide/user-guide.md#真机验收清单)。
+        请参考[真机验收清单](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md#真机验收清单)。
         内容将公开，请移除设备序列号、IP、账号、配置、订阅地址、凭据与原始日志。
   - type: input
     id: device
@@ -18,7 +18,7 @@ body:
     id: build
     attributes:
       label: ClashH 版本与构建号
-      placeholder: 如 v0.2.1 / 1000013，自行编译请附提交号
+      placeholder: 如 v0.4.0 / 1000015，自行编译请附提交号
     validations:
       required: true
   - type: textarea
