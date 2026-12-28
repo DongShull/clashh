@@ -140,23 +140,54 @@ func TestUpdateExternalProviderAndErrorSanitization(t *testing.T) {
 		"default": builtin,
 	}
 
-	if msg := updateExternalProvider(providers, "airport"); msg != "" {
-		t.Fatalf("updateExternalProvider(airport) = %q, want empty", msg)
+	if msg := refreshExternalProvider(providers, "airport"); msg != "" {
+		t.Fatalf("refreshExternalProvider(airport) = %q, want empty", msg)
 	}
 	if okProvider.updated != 1 {
 		t.Fatalf("okProvider.updated = %d, want 1", okProvider.updated)
 	}
-	if msg := updateExternalProvider(providers, "default"); msg != "provider not found" {
-		t.Fatalf("updateExternalProvider(default) = %q, want provider not found", msg)
+	if msg := refreshExternalProvider(providers, "default"); msg != "provider not found" {
+		t.Fatalf("refreshExternalProvider(default) = %q, want provider not found", msg)
 	}
-	if msg := updateExternalProvider(providers, ""); msg != "provider name required" {
-		t.Fatalf("updateExternalProvider(empty) = %q, want provider name required", msg)
+	if msg := refreshExternalProvider(providers, ""); msg != "provider name required" {
+		t.Fatalf("refreshExternalProvider(empty) = %q, want provider name required", msg)
 	}
-	errMsg := updateExternalProvider(providers, "broken")
+	errMsg := refreshExternalProvider(providers, "broken")
 	if strings.Contains(errMsg, "secret.example.com") || strings.Contains(errMsg, "abc123") {
-		t.Fatalf("updateExternalProvider leaked secret URL: %q", errMsg)
+		t.Fatalf("refreshExternalProvider leaked secret URL: %q", errMsg)
 	}
 	if !strings.Contains(errMsg, "<redacted-url>") || !strings.Contains(errMsg, "i/o timeout") {
 		t.Fatalf("unexpected sanitized error: %q", errMsg)
+	}
+}
+
+func TestDuplicateNodeNameAcrossProvidersIsDeterministic(t *testing.T) {
+	nodeA := adapter.NewProxy(outbound.NewReject())
+	nodeB := adapter.NewProxy(outbound.NewReject())
+	if nodeA == nodeB {
+		t.Fatalf("expected distinct proxy instances")
+	}
+	providers := map[string]P.ProxyProvider{
+		"provider-b": &stubProxyProvider{
+			name:        "provider-b",
+			vehicleType: P.File,
+			proxies:     []C.Proxy{nodeB},
+		},
+		"provider-a": &stubProxyProvider{
+			name:        "provider-a",
+			vehicleType: P.File,
+			proxies:     []C.Proxy{nodeA},
+		},
+	}
+
+	for i := 0; i < 1000; i++ {
+		merged := allProxiesWithProviders(map[string]C.Proxy{}, providers)
+		lookedUp := lookupProxy(map[string]C.Proxy{}, providers, "REJECT")
+		if merged["REJECT"] != nodeA {
+			t.Fatalf("iter %d: allProxiesWithProviders selected wrong endpoint", i)
+		}
+		if lookedUp != merged["REJECT"] {
+			t.Fatalf("iter %d: lookupProxy endpoint diverged from allProxiesWithProviders", i)
+		}
 	}
 }

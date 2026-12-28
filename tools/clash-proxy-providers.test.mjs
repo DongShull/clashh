@@ -15,6 +15,61 @@ function loadTs(path) {
   return exports;
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * 提取 ProxyProvidersSection 的真实生命周期与 RPC 更新方法，
+ * 以便用可控模拟客户端复现配置切换、断连和页面销毁时的晚到响应。
+ */
+function createSectionHarness(client, initialProfileUid = 'profile-a') {
+  const src = fs.readFileSync('entry/src/main/ets/components/ProxyProvidersSection.ets', 'utf8');
+  const start = src.indexOf('  aboutToAppear(): void {');
+  const end = src.indexOf('  private quotaLine(');
+  assert.ok(start > 0 && end > start, 'ProxyProvidersSection lifecycle slice should exist');
+  const methodsTs = 'class Harness {\n' + src.slice(start, end) + '\n}';
+  const methodsJs = stripTypeScriptTypes(methodsTs, { mode: 'strip' });
+  const ClashClientState = {
+    Disconnected: 'disconnected',
+    Connecting: 'connecting',
+    Connected: 'connected'
+  };
+  const RpcMethod = { QueryProviders: 4, UpdateProvider: 7 };
+  const I18n = {
+    t: (key, ...args) => `${key}:${args.join(',')}`
+  };
+  const Harness = new Function(
+    'ClashClientState',
+    'RpcMethod',
+    'I18n',
+    'queryExternalProviders',
+    'runGuardedProviderUpdate',
+    methodsJs + '; return Harness;'
+  )(ClashClientState, RpcMethod, I18n, ep.queryExternalProviders, ep.runGuardedProviderUpdate);
+
+  const instance = new Harness();
+  const updatedCalls = [];
+  const toasts = [];
+  instance.refreshEpoch = 0;
+  instance.currentProfileUid = initialProfileUid;
+  instance.onProvidersUpdated = () => { updatedCalls.push(instance.currentProfileUid); };
+  instance.onToast = (msg) => { toasts.push(msg); };
+  instance.providers = [];
+  instance.updatingName = '';
+  instance.client = client;
+  instance.loadSeq = 0;
+  instance.updateSeq = 0;
+  instance.alive = false;
+  return { instance, updatedCalls, toasts, ClashClientState, RpcMethod };
+}
+
 const ep = loadTs('entry/src/main/ets/service/ExternalProvider.ets');
 
 test('parseExternalProviders filters Compatible/empty entries, normalizes fields, and sorts by name', () => {
@@ -89,30 +144,129 @@ test('formatProviderBytes and providerRowKey reflect quota and node changes', ()
 
 test('queryExternalProviders skips RPC when disconnected and returns parsed list when connected', async () => {
   let called = 0;
-  const client = {
-    async request(method) {
-      called++;
-      assert.equal(method, 4);
-      return JSON.stringify([
-        { name: 'default', vehicleType: 'Compatible', proxies: ['DIRECT'] },
-        { name: 'sub-a', vehicleType: 'HTTP', proxies: ['hk-1'] }
-      ]);
-    }
+  const request = async (method) => {
+    called++;
+    assert.equal(method, 4);
+    return JSON.stringify([
+      { name: 'default', vehicleType: 'Compatible', proxies: ['DIRECT'] },
+      { name: 'sub-a', vehicleType: 'HTTP', proxies: ['hk-1'] }
+    ]);
   };
-  assert.deepEqual(await ep.queryExternalProviders(client, false, 4), []);
+  assert.deepEqual(await ep.queryExternalProviders(request, false, 4), []);
   assert.equal(called, 0);
 
-  const list = await ep.queryExternalProviders(client, true, 4);
+  const list = await ep.queryExternalProviders(request, true, 4);
   assert.equal(called, 1);
   assert.equal(list.length, 1);
   assert.equal(list[0].name, 'sub-a');
 });
 
-test('ConfigurationPage, ProxyProvidersSection, and ClashVpnAbility wire QueryProviders and UpdateProvider cleanly', () => {
+test('switching profiles suppresses stale provider update success and failure callbacks', async () => {
+  for (const shouldFail of [false, true]) {
+    const pendingUpdate = deferred();
+    let currentList = JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1'] }]);
+    const client = {
+      state: 'connected',
+      getState() { return this.state; },
+      request(method) {
+        if (method === 4) return Promise.resolve(currentList);
+        if (method === 7) return pendingUpdate.promise;
+        return Promise.resolve('');
+      }
+    };
+    const { instance, updatedCalls, toasts } = createSectionHarness(client, 'profile-a');
+    instance.aboutToAppear();
+    await instance.loadProviders();
+    assert.equal(instance.providers[0].name, 'prov-a');
+
+    // 在配置 A 中发起更新并挂起。
+    const updatePromise = instance.updateProvider(instance.providers[0]);
+    assert.equal(instance.updatingName, 'prov-a');
+
+    // 切换至配置 B 并刷新列表。
+    currentList = JSON.stringify([{ name: 'prov-b', vehicleType: 'HTTP', proxies: ['b1', 'b2'] }]);
+    instance.currentProfileUid = 'profile-b';
+    instance.onProfileChanged();
+    await instance.loadProviders();
+    assert.equal(instance.providers[0].name, 'prov-b');
+    assert.equal(instance.updatingName, '');
+
+    // 让配置 A 的旧请求返回成功或失败。
+    if (shouldFail) pendingUpdate.reject(new Error('503 upstream error'));
+    else pendingUpdate.resolve('{"status":"ok"}');
+    await updatePromise;
+
+    assert.equal(instance.providers[0].name, 'prov-b');
+    assert.deepEqual(updatedCalls, []);
+    assert.deepEqual(toasts, []);
+  }
+});
+
+test('disconnecting suppresses stale provider update success and failure callbacks', async () => {
+  for (const shouldFail of [false, true]) {
+    const pendingUpdate = deferred();
+    const client = {
+      state: 'connected',
+      getState() { return this.state; },
+      request(method) {
+        if (method === 4) return Promise.resolve(JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1'] }]));
+        if (method === 7) return pendingUpdate.promise;
+        return Promise.resolve('');
+      }
+    };
+    const { instance, updatedCalls, toasts, ClashClientState } = createSectionHarness(client, 'profile-a');
+    instance.aboutToAppear();
+    await instance.loadProviders();
+
+    const updatePromise = instance.updateProvider(instance.providers[0]);
+    client.state = ClashClientState.Disconnected;
+
+    if (shouldFail) pendingUpdate.reject(new Error('socket closed'));
+    else pendingUpdate.resolve('{"status":"ok"}');
+    await updatePromise;
+
+    assert.deepEqual(updatedCalls, []);
+    assert.deepEqual(toasts, []);
+  }
+});
+
+test('aboutToDisappear suppresses stale provider update success and failure callbacks', async () => {
+  for (const shouldFail of [false, true]) {
+    const pendingUpdate = deferred();
+    const client = {
+      state: 'connected',
+      getState() { return this.state; },
+      request(method) {
+        if (method === 4) return Promise.resolve(JSON.stringify([{ name: 'prov-a', vehicleType: 'HTTP', proxies: ['a1'] }]));
+        if (method === 7) return pendingUpdate.promise;
+        return Promise.resolve('');
+      }
+    };
+    const { instance, updatedCalls, toasts } = createSectionHarness(client, 'profile-a');
+    instance.aboutToAppear();
+    await instance.loadProviders();
+
+    const updatePromise = instance.updateProvider(instance.providers[0]);
+    instance.aboutToDisappear();
+
+    if (shouldFail) pendingUpdate.reject(new Error('timeout'));
+    else pendingUpdate.resolve('{"status":"ok"}');
+    await updatePromise;
+
+    assert.equal(instance.updatingName, '');
+    assert.deepEqual(updatedCalls, []);
+    assert.deepEqual(toasts, []);
+  }
+});
+
+test('ConfigurationPage, ProxyProvidersSection, and ClashVpnAbility wire ClashClientState and provider RPCs cleanly', () => {
   const configPage = fs.readFileSync('entry/src/main/ets/pages/ConfigurationPage.ets', 'utf8');
   assert.ok(configPage.includes('ProxyProvidersSection'));
+  assert.ok(configPage.includes('currentProfileUid: this.currentUid'));
 
   const section = fs.readFileSync('entry/src/main/ets/components/ProxyProvidersSection.ets', 'utf8');
+  assert.ok(section.includes('ClashClientState'));
+  assert.ok(!section.includes('ConnectionState'));
   assert.ok(section.includes('RpcMethod.QueryProviders'));
   assert.ok(section.includes('RpcMethod.UpdateProvider'));
 

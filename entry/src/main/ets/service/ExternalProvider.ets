@@ -153,16 +153,53 @@ export function providerRowKey(item: ProxyProviderInfo): string {
   ]);
 }
 
-export interface ProviderRpcClient {
-  request(method: number, params?: Object[], timeoutMs?: number): Promise<string>;
-}
+export type ProviderRpcRequester = (method: number, params?: (string | number | boolean)[], timeoutMs?: number) => Promise<string>;
 
-export async function queryExternalProviders(client: ProviderRpcClient, connected: boolean,
+export async function queryExternalProviders(request: ProviderRpcRequester, connected: boolean,
   method: number): Promise<ProxyProviderInfo[]> {
   if (!connected) return [];
   try {
-    return parseExternalProviders(await client.request(method, [], 5000));
+    return parseExternalProviders(await request(method, [], 5000));
   } catch (_) {
     return [];
+  }
+}
+
+export interface ProviderUpdateResult {
+  applied: boolean;
+  ok: boolean;
+  errorMessage: string;
+}
+
+/**
+ * 校验并执行一次供应商更新，确保在配置切换、断连或组件卸载后，晚到的成功/失败响应
+ * 均不会触发刷新或提示回调。
+ */
+export async function runGuardedProviderUpdate(
+  request: ProviderRpcRequester,
+  method: number,
+  providerName: string,
+  isStillValid: () => boolean,
+  onUpdated: () => Promise<void>
+): Promise<ProviderUpdateResult> {
+  if (!isStillValid()) {
+    return { applied: false, ok: false, errorMessage: '' };
+  }
+  try {
+    await request(method, [providerName], 30000);
+    if (!isStillValid()) {
+      return { applied: false, ok: false, errorMessage: '' };
+    }
+    await onUpdated();
+    if (!isStillValid()) {
+      return { applied: false, ok: false, errorMessage: '' };
+    }
+    return { applied: true, ok: true, errorMessage: '' };
+  } catch (e) {
+    if (!isStillValid()) {
+      return { applied: false, ok: false, errorMessage: '' };
+    }
+    const message = e instanceof Error ? e.message : String(e);
+    return { applied: true, ok: false, errorMessage: message };
   }
 }

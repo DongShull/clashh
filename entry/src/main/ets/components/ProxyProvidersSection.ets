@@ -1,7 +1,7 @@
 // ProxyProvidersSection：配置页底部的代理供应商（proxy-providers）列表区块
 // 样式与 ConfigurationPage 的原版 ProfileCard 保持一致：仅在当前配置包含外部供应商时显示。
 
-import { ClashClient, ConnectionState, I18n, RpcMethod } from 'proxy_core';
+import { ClashClient, ClashClientState, I18n, RpcMethod } from 'proxy_core';
 import {
   ProxyProviderInfo,
   formatProviderBytes,
@@ -9,12 +9,14 @@ import {
   formatProviderUpdatedAt,
   isProviderUpdatable,
   providerRowKey,
-  queryExternalProviders
+  queryExternalProviders,
+  runGuardedProviderUpdate
 } from '../service/ExternalProvider';
 
 @Component
 export struct ProxyProvidersSection {
   @Prop @Watch('onRefreshTrigger') refreshEpoch: number = 0;
+  @Prop @Watch('onProfileChanged') currentProfileUid: string = '';
   onProvidersUpdated: () => void = () => {};
   onToast: (message: string) => void = () => {};
 
@@ -22,6 +24,7 @@ export struct ProxyProvidersSection {
   @State private updatingName: string = '';
   private client: ClashClient = ClashClient.getInstance();
   private loadSeq: number = 0;
+  private updateSeq: number = 0;
   private alive: boolean = false;
 
   aboutToAppear(): void {
@@ -32,17 +35,39 @@ export struct ProxyProvidersSection {
   aboutToDisappear(): void {
     this.alive = false;
     ++this.loadSeq;
+    ++this.updateSeq;
+    this.updatingName = '';
   }
 
   onRefreshTrigger(): void {
     if (this.alive) void this.loadProviders();
   }
 
+  onProfileChanged(): void {
+    // 切换配置后立即作废在途更新与旧列表请求，避免旧响应触发新配置的刷新或提示。
+    ++this.updateSeq;
+    this.updatingName = '';
+    if (this.alive) void this.loadProviders();
+  }
+
+  private isUpdateCurrent(seq: number, startProfileUid: string): boolean {
+    return this.alive &&
+      seq === this.updateSeq &&
+      this.currentProfileUid === startProfileUid &&
+      this.client.getState() === ClashClientState.Connected;
+  }
+
   private async loadProviders(): Promise<void> {
     const seq = ++this.loadSeq;
+    const connected = this.client.getState() === ClashClientState.Connected;
+    if (!connected) {
+      ++this.updateSeq;
+      this.updatingName = '';
+    }
     const list = await queryExternalProviders(
-      this.client,
-      this.client.getState() === ConnectionState.Connected,
+      (method: number, params?: (string | number | boolean)[], timeoutMs?: number): Promise<string> =>
+        this.client.request(method as RpcMethod, params ?? [], timeoutMs),
+      connected,
       RpcMethod.QueryProviders
     );
     if (this.alive && seq === this.loadSeq) {
@@ -52,16 +77,32 @@ export struct ProxyProvidersSection {
 
   private async updateProvider(provider: ProxyProviderInfo): Promise<void> {
     if (this.updatingName.length > 0) return;
+    if (this.client.getState() !== ClashClientState.Connected) return;
+    const seq = ++this.updateSeq;
+    const startProfileUid = this.currentProfileUid;
     this.updatingName = provider.name;
     try {
-      await this.client.request(RpcMethod.UpdateProvider, [provider.name], 30000);
-      this.onProvidersUpdated();
-      await this.loadProviders();
-      this.onToast(I18n.t('config_provider_updated', provider.name));
-    } catch (e) {
-      this.onToast(I18n.t('config_provider_update_failed', (e as Error).message));
+      const outcome = await runGuardedProviderUpdate(
+        (method: number, params?: (string | number | boolean)[], timeoutMs?: number): Promise<string> =>
+          this.client.request(method as RpcMethod, params ?? [], timeoutMs),
+        RpcMethod.UpdateProvider,
+        provider.name,
+        (): boolean => this.isUpdateCurrent(seq, startProfileUid),
+        async (): Promise<void> => {
+          this.onProvidersUpdated();
+          await this.loadProviders();
+        }
+      );
+      if (!outcome.applied) return;
+      if (outcome.ok) {
+        this.onToast(I18n.t('config_provider_updated', provider.name));
+      } else {
+        this.onToast(I18n.t('config_provider_update_failed', outcome.errorMessage));
+      }
     } finally {
-      this.updatingName = '';
+      if (seq === this.updateSeq) {
+        this.updatingName = '';
+      }
     }
   }
 

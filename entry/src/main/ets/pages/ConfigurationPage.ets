@@ -728,7 +728,7 @@ export struct ConfigurationPage {
           // 包含检查结果、自动检查开关与套餐，避免未变化下载复用陈旧卡片。
           }, (p: Profile) => subscriptionRowKey(p, this.hasRescue(p.uid), this.hasCleanup(p.uid)))
           ListItem() {
-            ProxyProvidersSection({ refreshEpoch: this.providerRefreshTick,
+            ProxyProvidersSection({ refreshEpoch: this.providerRefreshTick, currentProfileUid: this.currentUid,
               onProvidersUpdated: () => { this.profileChangeEpoch += 1; },
               onToast: (msg: string) => { this.toast(msg); } })
           }.width('100%').constraintSize({ maxWidth: 720 })

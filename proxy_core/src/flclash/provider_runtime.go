@@ -37,6 +37,19 @@ func (a ExternalProviders) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
 
 var providerURLPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
+// sortedProviderNames：按名称字典序返回全部非空供应商键，避免 Go map 遍历顺序随机
+// 导致 allProxiesWithProviders 与 lookupProxy 在多供应商同名节点下选到不同端点。
+func sortedProviderNames(providers map[string]P.ProxyProvider) []string {
+	names := make([]string, 0, len(providers))
+	for name, provider := range providers {
+		if provider != nil {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // allProxiesWithProviders：合并顶层 proxies 与全部 proxy-providers 中的真实节点，
 // 确保前端 /proxies 能拿到外部供应商节点的协议类型与延迟历史，且不覆盖同名代理组。
 func allProxiesWithProviders(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) map[string]C.Proxy {
@@ -44,10 +57,8 @@ func allProxiesWithProviders(proxies map[string]C.Proxy, providers map[string]P.
 	for name, proxy := range proxies {
 		merged[name] = proxy
 	}
-	for _, provider := range providers {
-		if provider == nil {
-			continue
-		}
+	for _, providerName := range sortedProviderNames(providers) {
+		provider := providers[providerName]
 		for _, proxy := range provider.Proxies() {
 			if proxy == nil {
 				continue
@@ -61,16 +72,14 @@ func allProxiesWithProviders(proxies map[string]C.Proxy, providers map[string]P.
 	return merged
 }
 
-// lookupProxy：先按名称查顶层 proxies，再查全部 proxy-providers 中的真实节点。
-// 这样对外部供应商节点测速时不会因为不在 tunnel.Proxies() 而直接返回缺失。
+// lookupProxy：先按名称查顶层 proxies，再按确定性顺序查全部 proxy-providers 中的真实节点，
+// 确保与 allProxiesWithProviders 对同名节点命中完全一致的端点。
 func lookupProxy(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider, name string) C.Proxy {
 	if proxy := proxies[name]; proxy != nil {
 		return proxy
 	}
-	for _, provider := range providers {
-		if provider == nil {
-			continue
-		}
+	for _, providerName := range sortedProviderNames(providers) {
+		provider := providers[providerName]
 		for _, proxy := range provider.Proxies() {
 			if proxy != nil && proxy.Name() == name {
 				return proxy
@@ -202,8 +211,8 @@ func sanitizeProviderError(err error) string {
 	return msg
 }
 
-// updateExternalProvider：查找并刷新指定的外部代理供应商。成功返回空串，失败返回脱敏错误文本。
-func updateExternalProvider(providers map[string]P.ProxyProvider, name string) string {
+// refreshExternalProvider：查找并刷新指定的外部代理供应商。成功返回空串，失败返回脱敏错误文本。
+func refreshExternalProvider(providers map[string]P.ProxyProvider, name string) string {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return "provider name required"

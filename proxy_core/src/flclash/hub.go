@@ -368,7 +368,7 @@ func handleGetExternalProviders() string {
 // handleUpdateExternalProvider：异步刷新指定外部供应商（成功返回空串，失败返回脱敏错误文本）
 func handleUpdateExternalProvider(name string, fn func(string)) {
 	go func() {
-		fn(updateExternalProvider(getExternalProvidersRaw(), name))
+		fn(refreshExternalProvider(getExternalProvidersRaw(), name))
 	}()
 }
 
