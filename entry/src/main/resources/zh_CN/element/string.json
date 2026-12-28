@@ -2419,6 +2419,42 @@
       "value": "点击切换配置；左滑编辑、更新或删除；右滑置顶。"
     },
     {
+      "name": "config_providers_title",
+      "value": "代理供应商"
+    },
+    {
+      "name": "config_provider_nodes",
+      "value": "%d 个节点"
+    },
+    {
+      "name": "config_provider_updated_at",
+      "value": "更新于 %s"
+    },
+    {
+      "name": "config_provider_quota",
+      "value": "已用 %1$s / %2$s"
+    },
+    {
+      "name": "config_provider_used_only",
+      "value": "已用 %s"
+    },
+    {
+      "name": "config_provider_expire",
+      "value": "到期 %s"
+    },
+    {
+      "name": "config_provider_update_action",
+      "value": "更新供应商"
+    },
+    {
+      "name": "config_provider_updated",
+      "value": "供应商「%s」已更新"
+    },
+    {
+      "name": "config_provider_update_failed",
+      "value": "更新供应商失败：%s"
+    },
+    {
       "name": "about_version",
       "value": "版本"
     },

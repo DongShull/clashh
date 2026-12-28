@@ -2419,6 +2419,42 @@
       "value": "Tap to switch profiles; swipe left to edit, update or delete; swipe right to pin."
     },
     {
+      "name": "config_providers_title",
+      "value": "Proxy Providers"
+    },
+    {
+      "name": "config_provider_nodes",
+      "value": "%d nodes"
+    },
+    {
+      "name": "config_provider_updated_at",
+      "value": "Updated %s"
+    },
+    {
+      "name": "config_provider_quota",
+      "value": "Used %1$s / %2$s"
+    },
+    {
+      "name": "config_provider_used_only",
+      "value": "Used %s"
+    },
+    {
+      "name": "config_provider_expire",
+      "value": "Expires %s"
+    },
+    {
+      "name": "config_provider_update_action",
+      "value": "Update provider"
+    },
+    {
+      "name": "config_provider_updated",
+      "value": "Provider \"%s\" updated"
+    },
+    {
+      "name": "config_provider_update_failed",
+      "value": "Failed to update provider: %s"
+    },
+    {
       "name": "about_version",
       "value": "Version"
     },

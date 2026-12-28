@@ -22,6 +22,7 @@ import { refreshAllCards } from '../service/CardStateStore';
 import { tryAcquireProfileLease, releaseProfileLease } from '../service/ProfileOperationLease';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
+import { ProxyProvidersSection } from '../components/ProxyProvidersSection';
 
 
 // 编辑、更新与置顶采用 API 26 原生交互材质；删除保留明确红色，不以半透明冲淡风险。
@@ -69,6 +70,7 @@ export struct ConfigurationPage {
   private pageAlive: boolean = false;
   private scanning: boolean = false;
   @State profiles: Profile[] = [];
+  @State private providerRefreshTick: number = 0;
   @State currentUid: string = '';
   @State urlInput: string = '';
   @State loading: boolean = false;
@@ -122,6 +124,7 @@ export struct ConfigurationPage {
       if (warning.length > 0) {
         this.toast(warning);
       }
+      this.providerRefreshTick += 1;
     } catch (e) {
       if (!this.pageAlive || epoch !== this.refreshEpoch) return;
       // 只记录错误类型，不记录订阅地址等私密端点。
@@ -724,6 +727,11 @@ export struct ConfigurationPage {
               .swipeAction(this.profileSwipeOptions(p))
           // 包含检查结果、自动检查开关与套餐，避免未变化下载复用陈旧卡片。
           }, (p: Profile) => subscriptionRowKey(p, this.hasRescue(p.uid), this.hasCleanup(p.uid)))
+          ListItem() {
+            ProxyProvidersSection({ refreshEpoch: this.providerRefreshTick,
+              onProvidersUpdated: () => { this.profileChangeEpoch += 1; },
+              onToast: (msg: string) => { this.toast(msg); } })
+          }.width('100%').constraintSize({ maxWidth: 720 })
         }
       }
       .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
