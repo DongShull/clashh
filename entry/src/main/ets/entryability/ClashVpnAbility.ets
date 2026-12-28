@@ -53,6 +53,7 @@ const getConnections: () => string = Native.getConnections;
 const closeConnections: () => boolean = Native.closeConnections;
 const closeConnection: (connectionId: string) => boolean = Native.closeConnection;
 const getExternalProviders: () => string = Native.getExternalProviders;
+const updateExternalProvider: ((name: string) => Promise<string>) | undefined = Native.updateExternalProvider;
 const getVpnOptions: () => string = Native.getVpnOptions;
 const getVersion: () => string = Native.getVersion;
 const getMemory: () => Promise<string> = Native.getMemory;
@@ -541,6 +542,17 @@ class ClashVpnServiceImpl extends ClashVpnService {
         return this.queryProxyGroups();
       case RpcMethod.QueryProviders:
         return getExternalProviders();
+      case RpcMethod.UpdateProvider: {
+        const providerName = this.stringParam(request, 0, I18n.t('rpc_param_proxy'));
+        if (typeof updateExternalProvider !== 'function') {
+          throw new Error('updateExternalProvider unavailable');
+        }
+        const updateResult: string = await updateExternalProvider(providerName);
+        if (updateResult.length > 0) {
+          throw new Error(updateResult);
+        }
+        return '{"status":"ok"}';
+      }
       case RpcMethod.ChangeProxy:
         const changeResult: string = await changeProxy(JSON.stringify({
           'group-name': this.stringParam(request, 0, I18n.t('rpc_param_group')),

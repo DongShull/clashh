@@ -264,6 +264,20 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 		ret.Result = delayResult(-1)
 	case QueryProviders:
 		ret.Result = handleGetExternalProviders()
+	case UpdateProvider:
+		if len(request.Params) > 0 {
+			name, _ := request.Params[0].(string)
+			handleUpdateExternalProvider(name, func(errMsg string) {
+				if errMsg != "" {
+					ret.Error = errMsg
+				} else {
+					ret.Result = `{"status":"ok"}`
+				}
+				fn(ret)
+			})
+			return
+		}
+		ret.Error = "provider name required"
 	case VpnOptions:
 		ret.Result = GetVpnOptions()
 	case ValidConfig:
