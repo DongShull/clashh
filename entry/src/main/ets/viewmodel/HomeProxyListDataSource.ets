@@ -94,8 +94,8 @@ export class HomeProxyListDataSource implements IDataSource {
     return snapshot.mode;
   }
 
-  update(groups: ProxyGroup[], proxies: Record<string, Proxy>, expanded: Set<string>, testingGroup: string,
-    delayOf: (name: string) => DelayDisplay, routes?: Map<string, GroupRoute>): void {
+  update(groups: ProxyGroup[], proxies: Record<string, Proxy>, expanded: Set<string>, testingGroups: Set<string>,
+    delayOf: (name: string, groupName?: string) => DelayDisplay, routes?: Map<string, GroupRoute>): void {
     const next: HomeProxyListRow[] = [row('overview'), row('mode'), row('intro')];
     const delayCache: Map<string, DelayDisplay> = new Map();
     for (let g = 0; g < groups.length; g++) {
@@ -107,17 +107,18 @@ export class HomeProxyListDataSource implements IDataSource {
       header.icon = group.icon ?? '📁';
       header.current = group.now ?? '--';
       header.expanded = open;
-      header.testing = testingGroup === group.name;
+      header.testing = testingGroups.has(group.name);
       header.first = g === 0;
       header.last = g === groups.length - 1 && (!open || group.all.length === 0);
       next.push(header);
       if (!open) continue;
       for (let n = 0; n < group.all.length; n++) {
         const name = group.all[n];
-        let display = delayCache.get(name);
+        const cacheKey = delayOf.length >= 2 ? group.name + '\0' + name : name;
+        let display = delayCache.get(cacheKey);
         if (display === undefined) {
-          display = delayOf(name);
-          delayCache.set(name, display);
+          display = delayOf(name, group.name);
+          delayCache.set(cacheKey, display);
         }
         const node = row('node', group.name, name);
         node.icon = proxies[name]?.type ?? '';

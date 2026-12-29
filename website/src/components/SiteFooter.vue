@@ -1,12 +1,13 @@
 <script setup>
 import AppIcon from './AppIcon.vue';
-import { DOCS, REPO_URL } from '../data/content.js';
+import { DESKTOP, DOCS, REPO_URL } from '../data/content.js';
 
 const columns = [
   {
     title: '项目',
     links: [
       { label: '源码仓库', href: REPO_URL },
+      { label: '电脑预览与测试清单', href: DESKTOP.guide },
       { label: '更新说明', href: DOCS.release },
       { label: '内核版本与补丁', href: DOCS.kernel },
     ],
@@ -69,7 +70,7 @@ const columns = [
       <div class="site-footer__bottom">
         <p class="site-footer__copyright latin">© 2026 ClashH contributors · GPL-3.0-only</p>
         <p class="site-footer__disclaimer">
-          ClashH 是独立开源项目，与华为、MetaCubeX 无关联；HarmonyOS 是华为公司的商标。本项目只发布源码，不提供代理服务、订阅或现成安装包，请遵守所在地区法律法规。
+          ClashH 是独立开源项目，与华为、MetaCubeX 无关联；HarmonyOS 是华为公司的商标。本项目提供源码与未签名构建，不提供代理服务或订阅，请遵守所在地区法律法规。
         </p>
       </div>
     </div>

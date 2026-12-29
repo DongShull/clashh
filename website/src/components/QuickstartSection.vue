@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue';
 import AppIcon from './AppIcon.vue';
-import { DOCS, REPO_URL } from '../data/content.js';
+import { DOCS, MOBILE_RELEASE, REPO_URL } from '../data/content.js';
 
 const steps = [
   {
@@ -22,7 +22,7 @@ const steps = [
     short: '准备电脑',
     icon: 'download',
     title: '在电脑上装好 DevEco Studio',
-    desc: '目前 ClashH 只发布源码，需要在电脑上从源码构建并签名。先到华为开发者官网下载并安装 DevEco Studio（免费），这是把 ClashH 装进鸿蒙手机要用的官方工具。',
+    desc: '这里介绍从源码构建和签名的方法。先到华为开发者官网下载并安装 DevEco Studio（免费），这是把 ClashH 装进鸿蒙手机要用的官方工具。',
     need: '一台电脑 + DevEco Studio',
     items: [
       'Windows 或 macOS 电脑，留出足够磁盘空间',
@@ -46,7 +46,7 @@ const steps = [
       { label: '打开 GitHub 仓库', href: REPO_URL, primary: true },
       { label: '查看安装指南', href: DOCS.build },
     ],
-    note: '仓库里只有源码和文档，没有可以直接点开安装的成品。',
+    note: 'Release 中的 HAP 未签名，不能直接安装。',
   },
   {
     id: 'connect',
@@ -101,18 +101,18 @@ function onStepKeydown(event, index) {
       <div class="quickstart__head" v-reveal>
         <div>
           <p class="kicker">怎么安装</p>
-          <h2 id="quickstart-title" class="section-title">四步，把它装进手机。</h2>
+          <h2 id="quickstart-title" class="section-title">手机与平板安装</h2>
           <p class="section-lead">
-            目前 ClashH 只发布源码，不提供预编译安装包。准备好鸿蒙设备、自备配置和电脑后，按仓库指南完成构建、签名与安装。
+            手机与平板使用 v0.3.1（Build 1000014）。从发布页获取未签名构建，或按指南从源码构建。使用鸿蒙电脑请前往<a class="quickstart__doc" href="#desktop">电脑邀测</a>。
           </p>
           <ul class="quickstart__req" aria-label="安装前需要准备">
             <li v-for="item in requirements" :key="item">{{ item }}</li>
           </ul>
         </div>
         <div class="quickstart__actions">
-          <a class="btn btn--ghost" :href="REPO_URL" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn--ghost" :href="MOBILE_RELEASE" target="_blank" rel="noopener noreferrer">
             <AppIcon name="github" :size="17" />
-            GitHub 仓库
+            获取 v0.3.1
           </a>
           <a class="quickstart__doc" :href="DOCS.build" target="_blank" rel="noopener noreferrer">
             安装指南
@@ -222,12 +222,12 @@ function onStepKeydown(event, index) {
           正在开发
         </span>
         <div class="teaser__copy">
-          <h3>更省事的安装方式，正在路上。</h3>
+          <h3>有谱助手正在准备公开测试</h3>
           <p>
-            <b>有谱助手：</b>一款全新的「侧载工具」正在开发中，大幅简化安装流程，降低安装难度，无需再下载安装开发者工具。
+            有谱助手用于向其他鸿蒙设备安装 HAP。首次安装仍需满足签名和设备要求，具体支持范围以项目说明为准。
           </p>
         </div>
-        <span class="teaser__coming">敬请期待</span>
+        <a class="teaser__coming" href="https://yhelper.yopu.dev/">了解有谱助手 ↗</a>
       </aside>
     </div>
   </section>

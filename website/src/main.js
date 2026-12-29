@@ -37,3 +37,5 @@ app.directive('reveal', {
 });
 
 app.mount('#app');
+// The target is rendered by Vue after the browser first handles the fragment.
+if (location.hash === '#desktop') document.getElementById('desktop')?.scrollIntoView({ behavior: 'instant' });

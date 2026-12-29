@@ -12,11 +12,14 @@ import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepositor
 import { ensureCoreProfile } from '../service/CoreSession';
 import { waitForPreviewReadLease, releaseProfileLease, beginDelayProbeUse, endDelayProbeUse } from '../service/ProfileOperationLease';
 import { saveRuntimeMode } from '../service/RuntimeSettings';
+import { standaloneGlobal } from './MainProxyPlan';
 import { notifyProxyModeChanged } from '../service/ProxyModeEvents';
 
 /** /proxies 响应结构 */
 interface ProxiesResponse {
   profileCacheKey?: string;
+  ambiguousProxyNames?: string[];
+  scopedProxies?: Record<string, Record<string, Proxy>>;
   proxies?: Record<string, Proxy>;
   mode?: string;
   matchTarget?: string;
@@ -39,7 +42,7 @@ interface ChangeProxyResponse {
 
 /** 连接列表响应（mihomo /connections 结构） */
 interface ConnectionsPayload {
-  connections?: ConnectionInfo[];
+  connections?: ConnectionInfo[] | null;
   uploadTotal?: number;
   downloadTotal?: number;
 }
@@ -83,6 +86,11 @@ export const DELAY_STALE_AFTER_MS: number = 5 * 60 * 1000;
 /** 延迟着色阈值（ms），与 HomeProxySection 一致；本文件导出给代理页复用。 */
 export const DELAY_GOOD_MS: number = 280;
 export const DELAY_FAIR_MS: number = 660;
+
+/** 按代理组区分节点测速归属键：不同供应商出现同名节点时，测速结果和加载态按组隔离。 */
+export function delayScopeKey(name: string, groupName: string = ''): string {
+  return groupName.length > 0 ? groupName + '\0' + name : name;
+}
 
 /** 延迟展示状态：测速中 / 新鲜 / 陈旧 / 超时 / RPC 失败 / 从未测过。 */
 export type DelayDisplayState = 'testing' | 'fresh' | 'stale' | 'timeout' | 'error' | 'unknown';
@@ -622,12 +630,15 @@ export function parseConnections(raw: string): ConnectionSnapshot {
     throw new Error(I18n.t('connections_not_object'));
   }
   const response = parsed as ConnectionsPayload;
-  if (!Array.isArray(response.connections)) {
+  // An idle mihomo tracker has a nil slice. Only explicit null means zero
+  // connections. A missing or malformed list must preserve the previous snapshot.
+  const connections: ConnectionInfo[] | undefined = response.connections === null ? [] : response.connections;
+  if (!Array.isArray(connections)) {
     throw new Error(I18n.t('connections_missing_list'));
   }
   const uploadTotal = typeof response.uploadTotal === 'number' ? response.uploadTotal : 0;
   const downloadTotal = typeof response.downloadTotal === 'number' ? response.downloadTotal : 0;
-  return { connections: response.connections, uploadTotal, downloadTotal };
+  return { connections, uploadTotal, downloadTotal };
 }
 
 
@@ -641,6 +652,13 @@ export class ProxyViewModel {
   private client: ClashClient;
   private repository: ProfileRepository | null = null;
   private profileUid: string = '';
+  private savedGlobal: string = '';
+
+  needsGlobalChoice(): boolean {
+    const selector = standaloneGlobal(this.groups, this.proxies);
+    return selector !== undefined && (!this.savedGlobal || !selector.all.includes(this.savedGlobal));
+  }
+
   profileCacheKey: string = '';
   matchTarget: string = '';
   get profileKey(): string { return this.profileUid; }
@@ -650,6 +668,8 @@ export class ProxyViewModel {
   groups: ProxyGroup[] = [];
   /** 全部代理（含节点） */
   proxies: Record<string, Proxy> = {};
+  private ambiguousProxyNames: Set<string> = new Set();
+  private scopedProxies: Record<string, Record<string, Proxy>> = {};
   /**
    * 本次会话最近一次测速结果（毫秒，-1 表示探测失败、-2 表示 RPC 失败）。
    * 内核 /proxies 的 history 由测速协程异步写入，测速刚结束时可能还查不到；
@@ -664,8 +684,13 @@ export class ProxyViewModel {
   mode: string = 'rule';
   /** 搜索关键字 */
   keyword: string = '';
-  /** 测速中的节点 */
+  /** 实际待测的节点身份；相同节点的展示与结果共享。 */
   testing: Set<string> = new Set();
+  /** 组标题反馈与正在排队的节点请求分开管理。 */
+  testingGroups: Set<string> = new Set();
+  private activeGroupMembers: Map<string, Set<string>> = new Map();
+  private probeTasks: Map<string, Promise<number>> = new Map();
+  private probeClientPromise: Promise<ClashClient> | null = null;
   /** 展开的组 */
   expanded: Set<string> = new Set();
   /** 页面加载状态与可展示错误。 */
@@ -721,6 +746,8 @@ export class ProxyViewModel {
       }
       this.repository = repository;
       this.hasProfile = store.current.length > 0;
+      const current = store.profiles.find((profile) => profile.uid === store.current);
+      this.savedGlobal = current?.proxySelected?.['GLOBAL'] ?? '';
       if (store.current !== this.profileUid) {
         // 配置切换后旧配置的节点/测速结果全部失效，避免显示上一份配置的旧值。
         this.delays = {};
@@ -729,6 +756,8 @@ export class ProxyViewModel {
         this.delayBook.reset();
         this.groups = [];
         this.proxies = {};
+        this.ambiguousProxyNames.clear();
+        this.scopedProxies = {};
         this.expanded.clear();
         this.profileCacheKey = '';
         this.profileUid = store.current;
@@ -829,21 +858,35 @@ export class ProxyViewModel {
   /**
    * 切换节点。
    * 失败语义：内核/VpnAbility 明确失败时抛错，且不写本地 selection（页面仍显示旧节点）；
-   * 切换成功后的持久化与刷新是 best-effort，失败只记录告警，不能误报“切换失败”。
+   * 当前出口切换成功后的持久化与刷新失败只记录告警。预选 GLOBAL 则必须落盘才能供全局重载使用。
    */
   async selectProxy(groupName: string, proxyName: string): Promise<void> {
-    const client = await this.ensureInteractiveClient();
+    const uid = this.profileUid;
+    const repository = this.repository;
+    const client = (!this.context || uid.length === 0 || this.client.getState() === ClashClientState.Connected)
+      ? this.client
+      : await this.ensureInteractiveClient();
+    if (uid !== this.profileUid) return;
     const raw = await client.request(RpcMethod.ChangeProxy, [groupName, proxyName]);
     // 成功时内核返回空串（VpnAbility 转成 {"status":"ok"}）；其他结构按失败处理。
     parseChangeProxyResult(raw);
+    if (uid !== this.profileUid) return;
     const epoch = ++this.refreshEpoch;
     // 先落地本地选择：后续刷新失败也不能退回旧节点。
     this.applySelectionLocally(groupName, proxyName);
     this.notify();
-    if (this.repository && this.profileUid.length > 0) {
+    if (repository && uid.length > 0) {
       try {
-        await this.repository.setProxySelection(this.profileUid, groupName, proxyName);
+        await repository.setProxySelection(uid, groupName, proxyName);
+        if (uid !== this.profileUid) return;
+        if (groupName === 'GLOBAL') this.savedGlobal = proxyName;
       } catch (error) {
+        if (uid !== this.profileUid) return;
+        // The next mode reload reads the saved selection, not GLOBAL.now.
+        if (groupName === 'GLOBAL' && this.mode !== 'global' && standaloneGlobal(this.groups, this.proxies)) {
+          this.savedGlobal = '';
+          throw new Error(I18n.t('global_choice_save_failed'));
+        }
         console.warn('[ProxyViewModel] 节点选择持久化失败（内核已切换）: ' + (error as Error).message);
       }
     }
@@ -860,8 +903,11 @@ export class ProxyViewModel {
     if (!this.context || this.profileUid.length === 0 || this.client.getState() === ClashClientState.Connected) {
       return this.client;
     }
-    const client = await ensureCoreProfile(this.context as common.UIAbilityContext, this.profileUid);
-    this.client = client;
+    const uid = this.profileUid;
+    const client = await ensureCoreProfile(this.context as common.UIAbilityContext, uid);
+    if (uid === this.profileUid) {
+      this.client = client;
+    }
     return client;
   }
 
@@ -880,14 +926,27 @@ export class ProxyViewModel {
     return name !== 'REJECT' && name !== 'REJECT-DROP' && type !== 'Reject' && type !== 'RejectDrop';
   }
 
-  private async probeOne(name: string, token: number, client: ClashClient): Promise<number> {
+  /** 仅隔离内核确认是不同对象的同名项；同一节点跨组引用共享历史。 */
+  private storageKeyFor(name: string, groupName: string = ''): string {
+    return groupName.length > 0 && this.ambiguousProxyNames.has(name) ? delayScopeKey(name, groupName) : name;
+  }
+
+  private recordDelayResult(name: string, groupName: string, delay: number, now: number): void {
+    const key = this.storageKeyFor(name, groupName);
+    this.delays[key] = delay;
+    this.delayAt[key] = now;
+  }
+
+  private async probeOne(name: string, token: number, client: ClashClient, groupName: string = ''): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
     // Wait for a slot before starting the RPC deadline. Queued nodes cannot falsely time out.
     await delayProbeSlots.acquire();
     let delay: number = DELAY_PROBE_ERROR;
     try {
-      if (!this.delayBook.isPending(name, token)) return -1;
+      if (!this.delayBook.isPending(key, token)) return -1;
       if (this.client === client) {
-        const raw = await client.request(RpcMethod.HealthCheck, [name], singleDelayProbeTimeoutMs());
+        const params: (string | number | boolean)[] = groupName.length > 0 ? [name, groupName] : [name];
+        const raw = await client.request(RpcMethod.HealthCheck, params, singleDelayProbeTimeoutMs());
         delay = this.client === client ? readProbeDelay(raw) : DELAY_PROBE_ERROR;
       }
     } catch (error) {
@@ -895,25 +954,22 @@ export class ProxyViewModel {
     } finally {
       delayProbeSlots.release();
     }
-    if (this.delayBook.finish(name, token, delay)) {
-      this.delays[name] = delay;
-      this.delayAt[name] = Date.now();
+    if (this.delayBook.finish(key, token, delay)) {
+      this.recordDelayResult(name, groupName, delay, Date.now());
       this.syncTesting();
       this.notify();
       return delay;
     }
-    return this.localDelayOf(name);
+    return this.localDelayOf(key);
   }
 
   // A cached list can survive the offline preview process. Every explicit
   // measurement must acquire a live core on demand, without starting TUN.
-  private singleProbeEpoch: number = 0;
-
-  private async prepareProbeClient(run: number, singleProbe: boolean = false): Promise<ClashClient> {
+  private async prepareProbeClient(run: number): Promise<ClashClient> {
     if (!this.context) return this.client;
     const context = this.context as common.UIAbilityContext;
     const uid = this.profileUid;
-    const stillValid = (): boolean => singleProbe ? run === this.singleProbeEpoch : run === this.delayGroupRun;
+    const stillValid = (): boolean => run === this.delayGroupRun;
     const token = await waitForPreviewReadLease(stillValid);
     if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
     try {
@@ -932,114 +988,159 @@ export class ProxyViewModel {
     }
   }
 
-  /** Single-node test shares the same limit as group tests. */
-  async testDelay(name: string): Promise<number> {
-    if (!this.canProbe(name) || this.delayBook.isTesting(name)) return this.localDelayOf(name);
-    const token = this.delayBook.begin(name);
-    const run = this.singleProbeEpoch;
-    const guarded = this.context !== null;
-    if (guarded) beginDelayProbeUse();
-    this.syncTesting();
-    this.notify();
+  /** Register work synchronously so a second group joins an already queued probe. */
+  private enqueueProbe(name: string, groupName: string, run: number): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
+    const existing = this.probeTasks.get(key);
+    if (existing !== undefined) return existing;
+    const token = this.delayBook.begin(key);
+    if (this.probeClientPromise === null) {
+      this.probeClientPromise = this.prepareProbeClient(run);
+    }
+    const preparation = this.probeClientPromise as Promise<ClashClient>;
+    const task = this.executeQueuedProbe(name, groupName, key, token, run, preparation);
+    this.probeTasks.set(key, task);
+    return task;
+  }
+
+  private async executeQueuedProbe(name: string, groupName: string, key: string, token: number,
+    run: number, preparation: Promise<ClashClient>): Promise<number> {
     try {
-      const client = await this.prepareProbeClient(run, true);
-      const result = await this.probeOne(name, token, client);
-      try {
-        if (run === this.singleProbeEpoch && client === this.client) await this.queryGroups();
-      } catch (_) {}
-      this.notify();
-      return result;
+      const client = await preparation;
+      if (run !== this.delayGroupRun || !this.delayBook.isPending(key, token)) return -1;
+      return await this.probeOne(name, token, client, groupName);
     } catch (_) {
-      if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
-        this.delays[name] = DELAY_PROBE_ERROR;
-        this.delayAt[name] = Date.now();
+      if (this.delayBook.finish(key, token, DELAY_PROBE_ERROR)) {
+        this.recordDelayResult(name, groupName, DELAY_PROBE_ERROR, Date.now());
         this.syncTesting();
         this.notify();
       }
-      return this.localDelayOf(name);
+      return this.localDelayOf(key);
+    } finally {
+      if (run === this.delayGroupRun) {
+        this.probeTasks.delete(key);
+        if (this.probeTasks.size === 0) this.probeClientPromise = null;
+      }
+    }
+  }
+
+  private async refreshAfterProbes(run: number): Promise<void> {
+    try {
+      if (run === this.delayGroupRun && this.probeTasks.size === 0) await this.queryGroups();
+    } catch (_) {
+      // Keep independently obtained measurements when the final read fails.
+    }
+    if (run === this.delayGroupRun) this.notify();
+  }
+
+  /** Single-node and group tests share the same identity queue and six native slots. */
+  async testDelay(name: string, groupName: string = ''): Promise<number> {
+    const key = this.storageKeyFor(name, groupName);
+    if (!this.canProbe(name)) return this.localDelayOf(key);
+    const existing = this.probeTasks.get(key);
+    if (existing !== undefined) return existing;
+    const run = this.delayGroupRun;
+    const guarded = this.context !== null;
+    if (guarded) beginDelayProbeUse();
+    try {
+      const task = this.enqueueProbe(name, groupName, run);
+      this.syncTesting();
+      this.notify();
+      const result = await task;
+      await this.refreshAfterProbes(run);
+      return result;
     } finally {
       if (guarded) endDelayProbeUse();
     }
   }
 
-  testingGroup: string = '';
-
-  /** Rolling workers release each result as it arrives; only individual probes can fail. */
+  /** Multiple groups may queue concurrently. Overlapping identities join the same pending work. */
   async testGroup(group: ProxyGroup): Promise<void> {
-    if (this.testingGroup.length > 0) return;
+    if (this.testingGroups.has(group.name) || this.activeGroupMembers.has(group.name)) return;
     const names: string[] = [];
-    const seen: Set<string> = new Set();
+    const keys: Set<string> = new Set();
     for (const name of group.all) {
-      if (this.canProbe(name) && !seen.has(name) && !this.delayBook.isTesting(name)) {
-        seen.add(name);
+      const key = this.storageKeyFor(name, group.name);
+      if (this.canProbe(name) && !keys.has(key)) {
         names.push(name);
+        keys.add(key);
       }
     }
     if (names.length === 0) return;
-    const run = ++this.delayGroupRun;
-    const token = this.delayBook.beginMany(names);
+    const run = this.delayGroupRun;
     const guarded = this.context !== null;
     if (guarded) beginDelayProbeUse();
-    let client = this.client;
-    this.testingGroup = group.name;
-    this.syncTesting();
-    this.notify();
-    let nextIndex: number = 0;
-    const worker = async (): Promise<void> => {
-      while (run === this.delayGroupRun && client === this.client && nextIndex < names.length) {
-        const name = names[nextIndex++];
-        await this.probeOne(name, token, client);
-      }
-    };
-    const workers: Promise<void>[] = [];
+    // A later partially overlapping batch also reuses measurements that
+    // already finished in an ongoing group. A fully finished group can be retested.
+    const covered: Set<string> = new Set();
+    this.activeGroupMembers.forEach((members: Set<string>) => {
+      members.forEach((key: string) => covered.add(key));
+    });
+    const reuseCovered = Array.from(keys).some((key: string) => !covered.has(key) || this.delayBook.isTesting(key));
+    this.activeGroupMembers.set(group.name, keys);
     try {
-      client = await this.prepareProbeClient(run);
-      const count = Math.min(DELAY_PROBE_CONCURRENCY, names.length);
-      for (let i = 0; i < count; i++) workers.push(worker());
-      await Promise.all(workers);
-    } catch (_) {
-      // Startup failure is an RPC/core failure, not a node timeout.
+      const tasks: Promise<number>[] = [];
+      for (const name of names) {
+        const key = this.storageKeyFor(name, group.name);
+        if (reuseCovered && covered.has(key) && !this.probeTasks.has(key)) continue;
+        tasks.push(this.enqueueProbe(name, group.name, run));
+      }
+      this.syncTesting();
+      this.notify();
+      await Promise.all(tasks);
     } finally {
-      if (guarded) endDelayProbeUse();
       if (run === this.delayGroupRun) {
-        // A replacement client or cancelled profile must not leave a spinner behind.
-        for (const name of names) {
-          if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
-            this.delays[name] = DELAY_PROBE_ERROR;
-            this.delayAt[name] = Date.now();
-          }
-        }
-        this.testingGroup = '';
+        this.activeGroupMembers.delete(group.name);
         this.syncTesting();
         this.notify();
-        try {
-          if (client === this.client) await this.queryGroups();
-        } catch (_) {
-          // Do not overwrite measured results when the final read fails.
-        }
-        this.notify();
+        await this.refreshAfterProbes(run);
       }
+      if (guarded) endDelayProbeUse();
     }
   }
 
   /** Stop scheduling on page departure/profile switch. Already-started probes may finish in the core. */
   cancelDelayTests(): void {
-    const changed = this.testingGroup.length > 0 || this.testing.size > 0;
+    const changed = this.testingGroups.size > 0 || this.testing.size > 0;
     ++this.delayGroupRun;
-    ++this.singleProbeEpoch;
     this.delayBook.cancelPending();
-    this.testingGroup = '';
+    this.probeTasks.clear();
+    this.probeClientPromise = null;
+    this.activeGroupMembers.clear();
     this.syncTesting();
     if (changed) this.notify();
   }
 
   private syncTesting(): void {
-    const keys = this.delayBook.testingKeys();
-    const next: Set<string> = new Set();
-    for (let i = 0; i < keys.length; i++) {
-      next.add(keys[i]);
+    const pending: Set<string> = new Set(this.delayBook.testingKeys());
+    this.testing = pending;
+    const covered: Set<string> = new Set();
+    const groups: Set<string> = new Set();
+    this.activeGroupMembers.forEach((keys: Set<string>, name: string) => {
+      let hasPending = false;
+      keys.forEach((key: string) => {
+        covered.add(key);
+        if (pending.has(key)) hasPending = true;
+      });
+      if (hasPending) groups.add(name);
+    });
+    // Identical groups (or fully covered subsets) follow the same batch instead
+    // of exposing a clickable button that would issue duplicate measurements.
+    if (covered.size > 0) {
+      for (const group of this.groups) {
+        if (groups.has(group.name)) continue;
+        let allCovered = true;
+        let hasPending = false;
+        for (const name of group.all) {
+          if (!this.canProbe(name)) continue;
+          const key = this.storageKeyFor(name, group.name);
+          if (!covered.has(key)) { allCovered = false; break; }
+          if (pending.has(key)) hasPending = true;
+        }
+        if (allCovered && hasPending) groups.add(group.name);
+      }
     }
-    this.testing = next;
+    this.testingGroups = groups;
   }
 
   private localDelayOf(name: string): number {
@@ -1048,11 +1149,14 @@ export class ProxyViewModel {
 
   /**
    * 页面展示用的延迟：本地测速与内核 history 按最新可确认时间归并；
-   * state=stale 表示数值是旧结果（超过 DELAY_STALE_AFTER_MS），不能显示成新测速值。
+   * 传入 groupName 时优先读取该组的独立测速结果，避免不同供应商同名节点串组展示。
    */
-  delayDisplay(name: string, now: number): DelayDisplay {
+  delayDisplay(name: string, now: number, groupName: string = ''): DelayDisplay {
     if (!this.canProbe(name)) return { state: 'unknown', value: -1 };
-    const proxy = this.proxies[name];
+    const ambiguous = this.ambiguousProxyNames.has(name);
+    if (ambiguous && groupName.length === 0) return { state: 'unknown', value: -1 };
+    const lookupKey = this.storageKeyFor(name, groupName);
+    const proxy = ambiguous ? this.scopedProxies[groupName]?.[name] : this.proxies[name];
     let historyDelay: number | undefined = undefined;
     let historyTime: number | string | undefined = undefined;
     if (proxy !== undefined && proxy.history !== undefined && proxy.history.length > 0) {
@@ -1060,10 +1164,10 @@ export class ProxyViewModel {
       historyDelay = last.delay;
       historyTime = last.time;
     }
-    const localDelay = typeof this.delays[name] === 'number' ? this.delays[name] : undefined;
-    const localAt = typeof this.delayAt[name] === 'number' ? this.delayAt[name] : undefined;
+    const localDelay = typeof this.delays[lookupKey] === 'number' ? this.delays[lookupKey] : undefined;
+    const localAt = typeof this.delayAt[lookupKey] === 'number' ? this.delayAt[lookupKey] : undefined;
     return resolveDelayDisplay({
-      testing: this.testing.has(name),
+      testing: this.testing.has(lookupKey),
       localDelay: localDelay,
       localAt: localAt,
       historyDelay: historyDelay,
@@ -1125,6 +1229,18 @@ export class ProxyViewModel {
       this.cancelDelayTests();
       this.delayBook.reset();
     }
+    const nextAmbiguous = new Set<string>(data.ambiguousProxyNames ?? []);
+    // A provider refresh may change which names need scoping. Never write a
+    // late result using an identity rule different from the one at launch.
+    if (nextAmbiguous.size !== this.ambiguousProxyNames.size ||
+      Array.from(nextAmbiguous).some((name: string) => !this.ambiguousProxyNames.has(name))) {
+      this.delays = {};
+      this.delayAt = {};
+      this.cancelDelayTests();
+      this.delayBook.reset();
+    }
+    this.ambiguousProxyNames = nextAmbiguous;
+    this.scopedProxies = data.scopedProxies ?? {};
     this.proxies = proxyMap;
     this.profileCacheKey = nextProfileKey;
     this.matchTarget = data.matchTarget ?? '';

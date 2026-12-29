@@ -2,7 +2,7 @@
 
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
-> 项目只发布源码，不提供预编译 HAP 或内核文件。请按[内核版本与补丁](../kernel/README.md)中的说明构建，不使用来源不明的旧二进制文件。
+> [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 如需自行编译，请先查看[内核版本与补丁](../kernel/README.md)。
 >
 > 需要命令行构建、复用已配置签名、安装与真机校验时，见[从 0 到真机自动安装](guide/zero-to-device-install.md)。
 
@@ -14,12 +14,12 @@
 | [DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio/) | 支持 API 26 的版本 | 提供 HarmonyOS SDK、NDK 与 hvigor |
 | HarmonyOS SDK | `compatibleSdkVersion 6.1.0(23)`、`targetSdkVersion 26.0.0` | 见 `build-profile.example.json5` |
 | HarmonyOS NDK | 随 DevEco 提供 | 提供 OHOS clang、sysroot 与 libc |
-| go-ohos | OpenHarmony SIG Go 工具链（Go 1.22 或项目实际使用版本） | 需能以 `go-ohos` 命令调用；支持 arm64 |
+| go-ohos | 社区移植版 v1.26.5-beta1，见[构建步骤](guide/zero-to-device-install.md) | 支持 openharmony/arm64 |
 | Git | 任意较新版本 | 初始化内核时需要访问 GitHub |
 | Python | Python 3 | 生成鸿蒙 TUN 编译时的依赖 overlay |
 | 测试设备 | HarmonyOS ARM64 真机（可选） | VPN/TUN 只能在真机验证；模拟器不足以验证 VPN |
 
-go-ohos 的获取与安装以 OpenHarmony SIG Go 发布说明为准。遇到工具链兼容问题，请与构建脚本要求核对。
+Go 模块最低版本为 1.25，宿主 CI 使用 1.26.x。鸿蒙构建使用[指定的工具链源码](../kernel/README.md)，请勿复用旧版预编译库。
 
 ## 2. 获取源码并初始化内核
 
@@ -65,7 +65,7 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 
 | 参数 | 值 |
 | --- | --- |
-| `GOOS` / `GOARCH` | `linux` / `arm64` |
+| `GOOS` / `GOARCH` | `openharmony` / `arm64` |
 | `CGO_ENABLED` | `1` |
 | CC | OHOS clang，`--target=aarch64-linux-ohos`，sysroot 指向 NDK |
 | 构建模式 | `-buildmode=c-shared` |
@@ -75,10 +75,10 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 
 说明：
 
-- 这里使用 `GOOS=linux` 交叉编译到鸿蒙（内核以 Linux ABI 运行），由 go-ohos 工具链与 OHOS NDK
+- 这里使用 `GOOS=openharmony` 交叉编译到鸿蒙，由 go-ohos 工具链与 OHOS NDK
   提供目标平台的 C 运行时；标准 Go 的 `linux/arm64` 配置不能直接替代。
 - `with_gvisor` 启用 gvisor 网络栈，`ohos` 启用应用侧鸿蒙适配；二者需同时存在。
-- 构建脚本用临时 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
+- 构建脚本先将锁定依赖导入临时 vendor 目录，再用 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
 - 构建成功后请按下一节核对实际内核产物。
 
 ## 4. 校验产物
@@ -93,7 +93,7 @@ go version -m "$SO"                 # 查看 Go 构建元数据
 nm -D --defined-only "$SO" | grep InitializeModule
 ```
 
-`go version -m` 中应能核对：主模块为 `clashh/core`、`GOOS=linux`、`GOARCH=arm64`、
+`go version -m` 中应能核对：主模块为 `clashh/core`、`GOOS=openharmony`、`GOARCH=arm64`、
 `-buildmode=c-shared`、构建标签包含 `ohos` 与 `with_gvisor`，以及 mihomo 相关依赖的版本。
 `InitializeModule` 是 Go 侧注册给 ArkTS 的入口；`startListener`、`stopListener`、
 `startTun` 等方法名在 JS 入口注册，通常不是 ELF 动态符号，不要仅凭 `nm` 判断契约是否齐全。
@@ -147,6 +147,10 @@ bash scripts/check-no-secrets.sh
 | HAP 运行提示找不到 `libflclash.so` | 未先构建内核；确认产物在 `proxy_core/libs/arm64-v8a/` 且被模块引用 |
 | 连接卡在“连接中” | 检查 VPN 授权是否完成、内核是否启动失败；参见架构文档与日志 |
 | `go version -m` 显示的 GOOS/标签不符合预期 | build.sh 未按上文配方执行，或使用了陈旧的产物；清理后重新构建 |
+
+## GitHub Release 安装包与签名
+
+GitHub 提供未签名 HAP（开发者调试构建）和 APP（发布构建容器）以及 SHA-256、对应内核源码。未签名 HAP 不能直接在 HarmonyOS 商用真机安装；开发者应使用自己的证书及包含目标设备 UDID 的调试 Profile 重新签名，或从对应标签源码通过 DevEco Studio 自动签名、Run 安装。不要分享私钥、证书配置、Profile 或账号令牌；不同签名的同包名应用不能直接覆盖，切换前备份。正式市场 APP 签名仅供上传与审核，不作为通用侧载文件。
 
 ## 分发与许可证
 

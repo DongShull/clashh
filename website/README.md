@@ -2,13 +2,14 @@
 
 主仓库 `website/` 下的 ClashH 产品官网，基于 Vue 3 + Vite 构建的单页落地页：
 
+- [鸿蒙电脑邀测](https://clashh.yopu.dev/#desktop)使用电脑分支 docs/screenshots/desktop 下的六张模拟器截图，提供指定版本下载、自签说明、真机清单与 GitHub 反馈表。发版时同步核对 src/data/content.js、版本文案、截图及两条分支的 README。
 - 首屏实时演示（连接状态、模式切换、节点测速与流量统计，纯前端模拟；界面还原真机首页与悬浮光感 Dock）
 - 亮点区：桌面卡片快速连接（2×1 宽条卡片示意，可点小火箭演示）、原生鸿蒙界面、后台保活、开源透明
 - 界面实景：首页 / 配置 / 工具三组真机截图、键盘可切换的 Tab 与放大预览
 - 「幕后」四层接力：界面层 → 进程通信 → 内核层 → 系统层
 - 发布边界、普通用户向的四步安装引导与「有谱助手」侧载工具预告
 
-所有产品表述以仓库文档、`LICENSE` 与 `NOTICE.md` 为准；官网只发布源码，不提供安装包、代理服务或订阅，内核与安装包均由使用者在本机构建。
+所有产品表述以仓库文档、`LICENSE` 与 `NOTICE.md` 为准；[官网](https://clashh.yopu.dev/)提供构建指南和 [GitHub Releases](https://github.com/LanceC417/clashh/releases) 入口。HAP 需自行签名，不提供签名服务、订阅或节点。
 
 ## 本地开发
 

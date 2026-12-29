@@ -11,7 +11,7 @@ test('HarmonyOS requires process protection before any forwarding listener can s
   assert.ok(start.indexOf('await this.protectProcess()') < start.indexOf('startListener()'));
   assert.ok(start.indexOf('startListener()') < start.indexOf('startTun(tunFd)'));
   assert.ok(start.indexOf('await this.waitForNativeTunnel()') < start.indexOf('this.running = true'));
-  assert.match(start, /await super\.stopVpn\(\);\n\s*await this\.clearProtectionIfVpnGone\(\);\n\s*throw new Error/);
+  assert.match(start, /await super\.stopVpn\(\);\n\s*await this\.clearProtectionIfVpnGone\(startEpoch\);\n\s*throw new Error/);
   assert.doesNotMatch(start, /setFdMap/);
   assert.ok(start.indexOf('installSocketProtection(') < start.indexOf('this.getTunFd()'));
   assert.match(src, /await this\.protect\(fd\)/);

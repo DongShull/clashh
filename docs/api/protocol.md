@@ -58,7 +58,7 @@ ClashH 的接口分为两层：
 | --- | --- | --- |
 | `getVersion` | `() => string` | 内核版本 JSON：`{"version":"..."}` |
 | `getMemory` | `() => Promise<string>` | Go 内存占用 JSON：`MemoryInfo` |
-| `getProxies` | `() => string` | 代理表 JSON：`{ "proxies": { ... } }` |
+| `getProxies` | `() => string` | 代理表 JSON：`{proxies, mode, ambiguousProxyNames, scopedProxies}`，包含外部供应商节点和同名消歧信息 |
 | `getTraffic` | `() => string` | 实时流量 JSON：`TrafficInfo` |
 | `getTotalTraffic` | `() => string` | 累计流量 JSON：`TotalTrafficInfo` |
 | `resetTraffic` | `() => void` | 重置累计流量计数 |
@@ -67,7 +67,8 @@ ClashH 的接口分为两层：
 | `getConnections` | `() => string` | 连接列表 JSON：`ConnectionsResponse` |
 | `closeConnections` | `() => boolean` | 关闭全部连接 |
 | `closeConnection` | `(connectionId: string) => boolean` | 关闭指定连接 |
-| `getExternalProviders` | `() => string` | 外部 provider 列表 JSON |
+| `getExternalProviders` | `() => string` | 外部代理供应商列表 JSON，过滤内置 Compatible 项 |
+| `updateExternalProvider` | `(name: string) => Promise<string>` | 更新指定供应商；成功返回空串，失败返回脱敏错误文本 |
 | `getRequestList` | `() => string` | 内核记录的连接请求列表 JSON（含已关闭连接的终值） |
 | `clearRequestList` | `() => void` | 清空请求记录 |
 
@@ -182,8 +183,8 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 3 | QueryProxyGroup | `[]` | `ProxiesEnvelope`（`{proxies, mode}`） | 实现 |
 | 4 | QueryProviders | `[]` | 外部 provider 列表 JSON | 实现 |
 | 5 | ChangeProxy | `[group, proxy]` | `{"status":"ok"}` | 实现（串行） |
-| 6 | HealthCheck | `[name]` | 单节点延迟结果 JSON | 实现 |
-| 7 | UpdateProvider | - | - | 未实现 |
+| 6 | HealthCheck | `[name, group?]` | 单节点延迟结果 JSON | 实现 |
+| 7 | UpdateProvider | `[name]` | `{"status":"ok"}` 或 RPC 错误 | 实现 |
 | 8 | UploadProvider | - | - | 未实现 |
 | 9 | QueryConnections | `[]` 或 `['with-monthly']` | `ConnectionsResponse`；`with-monthly` 时返回 `TrafficAccountingSample` | 实现 |
 | 10 | CloseConnection | `[id]` | `{"status":"ok"}` | 实现 |
@@ -221,8 +222,9 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   `{"running":bool,"profileId":string,"optionsSig":string}`，`running` 要求内核标记为运行，
   且系统 VPN 网卡未被明确判定为不存在；`params[0] === 'core-only'` 时只返回
   `{"running":bool}`，供首页轮询。
-- `QueryProxyGroup`：内核返回裸代理表时包装为 `{"proxies":{...},"mode":"rule|global|direct"}`。
-- `QueryConnections`：`with-monthly` 返回
+- `QueryProxyGroup`：支持 `ambiguousProxyNames`（不同真实节点共享的名称）和 `scopedProxies`（按代理组与名称索引的有效节点及历史），且保留原 `proxies`、`mode`。仅当该组中名称无歧义时返回对应历史。内核返回裸代理表时包装为 `{"proxies":{...},"mode":"rule|global|direct"}`。
+- `QueryConnections` 不带参数时返回 `ConnectionsResponse`。内核空闲时可能返回 `"connections": null` 或 `"connections": []`。两者都表示当前没有活动连接，累计上传和下载字节仍取自同一份响应。字段缺失或值为其他类型时，连接列表应报告读取失败。
+- `QueryConnections` 带 `with-monthly` 时返回
   `{"connections":"<ConnectionsResponse JSON>","monthly":MonthlyTrafficSnapshot,"anchor":SessionAnchor|null}`；
   其中 `connections` 是嵌套的 JSON 字符串。
 - `ChangeProxy`：NAPI `changeProxy` 成功返回空串，RPC 层转换为 `{"status":"ok"}`；非空返回值
@@ -233,7 +235,9 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   服务端不再重载配置，避免一次连接流程解析两遍配置。
 - `SetSystemDns`：只接受字符串。
 - `SetLogObserver`：注册后每条日志以 `key=0`、`method=22` 推送，`result` 为 `LogInfo` JSON。
-- `HealthCheck`：发布路径的手机/平板界面采用独立单节点 RPC、共享最多 6 个同时在途的请求；
+- `QueryProviders`：按名称排序返回外部供应商数组，含名称、类型、成员、载体类别、更新时间及可选订阅用量信息。
+- `UpdateProvider`：接收供应商名称；内核异步刷新并将非空错误文本转换为 RPC 错误。手机/平板 UI 仅开放 HTTP 类型手动刷新。
+- `HealthCheck`：手机/平板界面采用独立单节点 RPC、共享最多 6 个同时在途的请求；多个组可以加入同一队列，真实节点相同则共享在途探测及当前批次已完成结果。可选的 `group` 必须按该组实际有效成员解析；同组内无法消歧时返回 `ambiguous`，组外同名不同节点不串用结果；
   只有取得执行名额后才开始计算 8 秒 RPC 时限（内核仍为 5 秒），完成一个即显示一个，
   不测试 REJECT/REJECT-DROP，配置切换或离开页面作废旧结果与待执行任务。默认 URL 是
   `https://www.gstatic.com/generate_204`（同一测试服务，HTTPS 避免部分 HTTP 拦截与重复 HEAD 问题）。
@@ -242,7 +246,7 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   未连接 VPN 时，显式测速会按需加载当前配置的预览内核，不建立 TUN；测速期间延后自动释放，结束后仍允许空闲清理。
 - `HealthCheckBatch`：兼容保留的整批 RPC，`namesJson` 是节点名数组的 JSON 字符串；服务端每批 8 个节点并发测速，
   返回各节点 `asyncTestDelay` 结果的 JSON 数组；新手机/平板界面不再使用单个长时限批量请求。
-- 未实现的方法（7、8、17、18、28、29、31）统一返回 `暂不支持的 RPC 方法: <method>`。
+- 未实现的方法（8、17、18、28、29、31）统一返回 `暂不支持的 RPC 方法: <method>`。
 
 ### 2.7 Go 侧 IPC 说明
 

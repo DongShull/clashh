@@ -147,3 +147,18 @@ func validNativeID(id string) bool {
 	}
 	return !strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..") && !strings.ContainsRune(id, 0)
 }
+
+// errIsTUNFDOwned 判断错误是否发生在 sing_tun.Listener 接管 TUN fd 之后。
+// 接管后的失败由 Listener.Close 负责关闭 fd，外层不得重复 close。
+func errIsTUNFDOwned(err error) bool {
+	var owned interface{ ClashHTUNFDOwned() }
+	return errors.As(err, &owned)
+}
+
+// closeUnownedTUNFD 仅在错误未转移 fd 所有权时关闭 dupFd，保证两条失败路径都恰好关闭一次。
+func closeUnownedTUNFD(dupFd int, err error, closeFD func(int) error) {
+	if err == nil || errIsTUNFDOwned(err) || closeFD == nil || dupFd < 0 {
+		return
+	}
+	_ = closeFD(dupFd)
+}

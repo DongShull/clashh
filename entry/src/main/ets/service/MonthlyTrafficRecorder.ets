@@ -535,14 +535,27 @@ export class MonthlyTrafficRecorder {
   private pending: string = '';
   private writing: Promise<void> | null = null;
   private writeTimer: number = -1;
+  private suspended: boolean = false;
   private disposed: boolean = false;
 
   constructor(context: common.Context) {
     this.path = context.filesDir + FILE_NAME;
   }
 
+  /** 普通断开时挂起定时器并暂停重试，但保留实例供扩展保活期内重连复用。 */
+  suspend(): void {
+    this.suspended = true;
+    this.cancelScheduledWrite();
+    if (this.loadRetryTimer >= 0) {
+      clearTimeout(this.loadRetryTimer);
+      this.loadRetryTimer = -1;
+    }
+  }
+
+  /** 扩展最终销毁时调用：永久停用，防止任何后续回调再挂定时器。 */
   dispose(): void {
     this.disposed = true;
+    this.suspended = true;
     this.cancelScheduledWrite();
     if (this.loadRetryTimer >= 0) {
       clearTimeout(this.loadRetryTimer);
@@ -551,7 +564,14 @@ export class MonthlyTrafficRecorder {
   }
 
   async load(): Promise<void> {
-    if (this.loaded || this.loading || this.disposed) {
+    if (this.disposed) {
+      return;
+    }
+    this.suspended = false;
+    if (this.pending) {
+      this.scheduleWrite(WRITE_COALESCE_MS);
+    }
+    if (this.loaded || this.loading) {
       return;
     }
     this.loading = true;
@@ -584,7 +604,7 @@ export class MonthlyTrafficRecorder {
     } finally {
       this.loading = false;
     }
-    if (needsRetry && !this.disposed) {
+    if (needsRetry && !this.disposed && !this.suspended) {
       this.scheduleLoadRetry();
     }
   }
@@ -615,7 +635,7 @@ export class MonthlyTrafficRecorder {
   }
 
   private scheduleLoadRetry(): void {
-    if (this.loaded || this.loading || this.disposed || this.loadRetryTimer >= 0) {
+    if (this.loaded || this.loading || this.disposed || this.suspended || this.loadRetryTimer >= 0) {
       return;
     }
     this.loadRetryTimer = setTimeout(() => {
@@ -726,7 +746,7 @@ export class MonthlyTrafficRecorder {
     } finally {
       this.writing = null;
     }
-    if (failed && this.pending && !this.disposed) {
+    if (failed && this.pending && !this.disposed && !this.suspended) {
       this.scheduleWrite(WRITE_RETRY_MS);
     }
   }

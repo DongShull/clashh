@@ -1,7 +1,6 @@
 <script setup>
 import AppIcon from './AppIcon.vue';
 import LiveDemo from './LiveDemo.vue';
-import { REPO_URL } from '../data/content.js';
 
 const facts = ['HarmonyOS 原生界面', '无需 ClashH 账号', '开源 · GPL-3.0'];
 </script>
@@ -22,17 +21,17 @@ const facts = ['HarmonyOS 原生界面', '无需 ClashH 账号', '开源 · GPL-
           <span class="hero__choice">在鸿蒙更顺手。</span>
         </h1>
         <p class="hero__lead">
-          导入已有的订阅或配置，在首页连接、切换分流模式、挑节点、测延迟。实时速度和每份配置的本月用量都能随手查看，不用另外注册 ClashH 账号。
+          在手机和平板上导入配置、切换节点、查看流量。鸿蒙电脑现已开放开发者预览，邀请你用真机测试。
         </p>
 
         <div class="hero__actions">
-          <a class="btn btn--primary" :href="REPO_URL" target="_blank" rel="noopener noreferrer">
-            <AppIcon name="github" :size="18" />
-            查看源码
+          <a class="btn btn--primary" href="#desktop">
+            <AppIcon name="monitor" :size="18" />
+            参与电脑邀测
           </a>
-          <a class="btn btn--ghost" href="#highlights">
+          <a class="btn btn--ghost" href="#quickstart">
             <AppIcon name="arrow-down" :size="17" />
-            看看能做什么
+            手机与平板安装
           </a>
         </div>
 

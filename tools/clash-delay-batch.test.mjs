@@ -46,7 +46,7 @@ test('96-node batch retains completed measurements when an individual RPC fails'
   assert.equal(f.vm.delays.REJECT,undefined);
   assert.equal(f.calls.filter(c=>c.method===methods.HealthCheck).length,97);
   assert.equal(f.vm.testing.size,0);
-  assert.equal(f.vm.testingGroup,'');
+  assert.equal(f.vm.testingGroups.size,0);
 });
 test('a slow first node does not hold back later successful nodes; independent per-node deadlines',async()=>{
   let release;
@@ -100,13 +100,13 @@ test('two pages share the in-flight budget; leaving cancels unsent nodes and pre
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(active,6);
   f.vm.cancelDelayTests();
-  for(let i=0;i<10 && (active>0 || other.testingGroup);i++){
+  for(let i=0;i<10 && (active>0 || other.testingGroups.size);i++){
     for(const release of releases.splice(0)) release();
     await new Promise(resolve=>setImmediate(resolve));
   }
   await Promise.all([old,next]);
   assert.equal(max,6);
-  assert.equal(f.vm.testingGroup,'');
+  assert.equal(f.vm.testingGroups.size,0);
   assert.equal(f.vm.testing.size,0);
   assert.deepEqual(f.vm.delays,{});
   assert.equal(other.delays['node-11'],123);
@@ -157,7 +157,7 @@ test('96 controlled local HEAD responses, mixed success and timeout, no batch fa
     assert.equal(peak,6);
     for(const name of ['node-23','node-49']) assert.equal(f.vm.delays[name],-1);
     for(const name of f.nodes.filter(name=>!['node-23','node-49'].includes(name))) assert.ok(f.vm.delays[name]>0,name);
-    assert.equal(f.vm.testingGroup,'');
+    assert.equal(f.vm.testingGroups.size,0);
     assert.equal(f.vm.testing.size,0);
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
@@ -194,4 +194,104 @@ test('idle cleanup explicitly defers before and after asynchronous state checks'
   const body=source.slice(source.indexOf('static async releaseWarmCore('),source.indexOf('static async stop('));
   assert.equal((body.match(/if \(hasActiveDelayProbes\(\)\)/g)||[]).length,2);
   assert.ok(body.lastIndexOf('hasActiveDelayProbes()')<body.indexOf('ClashClient.getInstance().disconnect()'));
+});
+
+test('identical groups show the same batch state; partially overlapping groups join only pending identities', async()=>{
+  let release;
+  const blocker = new Promise(resolve=>{release=resolve});
+  let active=0, peak=0;
+  const f=fixture(async()=>{
+    active++; peak=Math.max(active,peak);
+    try { await blocker; return '{"delay":42}'; } finally { active--; }
+  }, 8);
+  const a={...f.group,name:'A',all:['node-0','node-1','node-2','node-3','node-4','node-5']};
+  const identical={...a,name:'Same'};
+  const partial={...a,name:'Partial',all:['node-0','node-1','node-6','node-7']};
+  const disjoint={...a,name:'Disjoint',all:['DIRECT']};
+  f.vm.groups=[a,identical,partial,disjoint];
+  for(const g of f.vm.groups) f.vm.proxies[g.name]=g;
+  const first=f.vm.testGroup(a);
+  try {
+    assert.deepEqual([...f.vm.testingGroups].sort(),['A','Same']);
+    assert.equal(f.vm.delayDisplay('node-0',Date.now(),'Same').state,'testing');
+    assert.equal(f.vm.delayDisplay('node-6',Date.now(),'Partial').state,'unknown');
+    const same=f.vm.testGroup(identical);
+    const second=f.vm.testGroup(partial);
+    const third=f.vm.testGroup(disjoint);
+    assert.deepEqual([...f.vm.testingGroups].sort(),['A','Disjoint','Partial','Same']);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(active,6);
+    release();
+    await Promise.all([same,second,third]);
+  } finally {release();await first;}
+  const measured=f.calls.filter(c=>c.method===methods.HealthCheck).map(c=>c.params[0]);
+  assert.equal(measured.length,9);
+  assert.equal(new Set(measured).size,9);
+  assert.equal(peak,6);
+  assert.equal(f.vm.delayDisplay('node-0',Date.now(),'Same').value,42);
+  assert.equal(f.vm.testingGroups.size,0);
+  assert.equal(f.vm.testing.size,0);
+});
+
+test('same-name distinct provider members stay isolated across simultaneous groups', async()=>{
+  let release;
+  const block=new Promise(resolve=>{release=resolve});
+  const f=fixture(async(method,[name,group])=>{await block;return JSON.stringify({delay:group==='Left'?12:34});},1);
+  f.vm.ambiguousProxyNames=new Set(['node-0']);
+  const left={...f.group,name:'Left',all:['node-0']};
+  const right={...f.group,name:'Right',all:['node-0']};
+  f.vm.groups=[left,right];
+  // Hold the response read so the test fixture does not replace the explicit identity metadata.
+  f.vm.queryGroups=async()=>{};
+  const p=f.vm.testGroup(left);
+  try {
+    assert.deepEqual([...f.vm.testingGroups],['Left']);
+    assert.equal(f.vm.delayDisplay('node-0',Date.now(),'Right').state,'unknown');
+    const q=f.vm.testGroup(right);
+    assert.deepEqual([...f.vm.testingGroups].sort(),['Left','Right']);
+    release();
+    await q;
+  } finally {release();await p;}
+  assert.deepEqual(f.calls.filter(c=>c.method===methods.HealthCheck).map(c=>c.params),[['node-0','Left'],['node-0','Right']]);
+  assert.equal(f.vm.delayDisplay('node-0',Date.now(),'Left').value,12);
+  assert.equal(f.vm.delayDisplay('node-0',Date.now(),'Right').value,34);
+  assert.equal(f.vm.testingGroups.size,0);
+});
+
+test('cancelling simultaneous groups clears all headers, queued nodes, and stale results',async()=>{
+  let release;
+  const block=new Promise(resolve=>{release=resolve});
+  const f=fixture(async()=>{await block;return '{"delay":88}';},16);
+  const a={...f.group,name:'A',all:f.nodes.slice(0,8)};
+  const b={...f.group,name:'B',all:f.nodes.slice(8)};
+  f.vm.groups=[a,b];
+  const p=f.vm.testGroup(a), q=f.vm.testGroup(b);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.calls.filter(c=>c.method===methods.HealthCheck).length,6);
+  f.vm.cancelDelayTests();
+  assert.equal(f.vm.testingGroups.size,0);
+  assert.equal(f.vm.testing.size,0);
+  release();
+  await Promise.all([p,q]);
+  assert.equal(f.calls.filter(c=>c.method===methods.HealthCheck).length,6);
+  assert.deepEqual(f.vm.delays,{});
+});
+
+test('later overlapping group reuses results already completed in a still-running batch',async()=>{
+  let release;
+  const block=new Promise(resolve=>{release=resolve});
+  const f=fixture(async(method,[name])=>{if(name==='node-1') await block;return '{"delay":55}';},4);
+  const a={...f.group,name:'A',all:['node-0','node-1']};
+  const b={...f.group,name:'B',all:['node-0','node-1','node-2']};
+  f.vm.groups=[a,b];
+  const p=f.vm.testGroup(a);
+  try {
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.vm.delayDisplay('node-0',Date.now(),'A').value,55);
+    const q=f.vm.testGroup(b);
+    release();
+    await q;
+  }finally{release();await p;}
+  const measured=f.calls.filter(c=>c.method===methods.HealthCheck).map(c=>c.params[0]);
+  assert.deepEqual(measured.sort(),['node-0','node-1','node-2']);
 });

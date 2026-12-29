@@ -21,8 +21,10 @@
 <p align="center">
   <a href="https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation">鸿蒙电脑预览</a> ·
   <a href="docs/guide/user-guide.md">使用指南</a> ·
+  <a href="https://clashh.yopu.dev/#desktop">官网电脑邀测</a> ·
   <a href="docs/build.md">安装与构建</a> ·
   <a href="docs/release-notes/">更新记录</a> ·
+  <a href="https://github.com/LanceC417/clashh/releases">版本下载（开发者）</a> ·
   <a href="https://github.com/LanceC417/clashh/issues">反馈建议</a>
 </p>
 
@@ -31,9 +33,11 @@
 >
 > 面向 HarmonyOS 7（API 26）ARM64 电脑 / 2in1，独立适配六个原生桌面模块，支持 TUN / 本地代理、配置编辑、监控、流量账本及桌面增强功能。欢迎拥有鸿蒙电脑真机的开发者参与测试。
 >
-> [查看桌面适配分支、窗口截图和构建指南](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation) · [提交测试反馈](https://github.com/LanceC417/clashh/issues)
+> [查看桌面适配分支、窗口截图和构建指南](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation) · [提交真机反馈](https://github.com/LanceC417/clashh/issues/new?template=desktop-feedback.yml)
 >
-> 电脑端目前仍在独立分支验证，尚未合并 main；手机和平板使用方式不变。
+> 电脑端目前仍在独立分支验证，尚未合并 main；手机和平板使用方式不变。桌面预览下载：[v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1)。
+
+**构建提示**　当前分支已升级 Go 依赖并采用鸿蒙 Go 1.26.5 beta1。已发布的 v0.3.1 与 v0.2.1 不含本轮更新。测试最新修复请按[当前分支构建指南](docs/build.md)自行编译和签名。 最新源码变更见 [未发布更新记录](docs/release-notes/unreleased.md)。
 
 ## 关于 ClashH
 
@@ -68,14 +72,15 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 ### 原生体验，轻松上手
 
 - **HarmonyOS 原生设计**：原生导航、沉浸光感、系统材质的悬浮胶囊与弹窗，支持深浅色和中英文切换，并随窗口尺寸调整布局。
-- **一站式首页**：连接与断开、规则／全局／直连模式切换、代理组与节点选择集中呈现，常用操作触手可及。
-- **灵活测速**：支持单节点测速和整组延迟测试，清晰区分加载、测速中、超时与历史结果。
+- **一站式首页**：连接与断开、规则／全局／直连模式切换、代理组与节点选择集中呈现，常用操作触手可及。只有节点、没有规则代理组时，可在首页展开 `GLOBAL` 选好节点，再点「全局」。
+- **灵活测速**：支持单节点与整组延迟测试，清晰区分加载、测速中、超时与历史结果。当前 main 源码支持多个组加入六路有界队列，相同真实节点共享探测和进度，避免重复测速或同名不同节点混淆。
 - **桌面服务卡片**：提供 2×1 宽条卡片，显示当前配置、节点及连接状态，并支持快捷连接和断开，具体效果取决于设备与系统能力。
 
 ### 配置、订阅与流量管理
 
 - **多种导入方式**：支持 HTTP(S) 订阅、可识别的节点分享链接、本地 Clash/mihomo YAML 文件，以及相机和相册二维码导入。
 - **多配置管理**：点击卡片切换配置，左滑编辑／更新／删除，右滑置顶／取消置顶。各配置独立保存，排序不影响当前选择。
+- **外部代理供应商（main 开发中）**：支持已有配置引用的 `proxy-providers`，显示节点数量、更新时间及供应商返回的套餐信息；HTTP 供应商支持手动刷新。软件不提供订阅服务。
 - **自动检查与订阅更新**：每份 HTTPS 订阅可独立开启前台自动检查，分别记录最近检查时间与配置更新时间，清楚呈现更新状态。
 - **配置保护与恢复**：订阅更新前保留可恢复副本，出现异常时尝试回退；无法确认恢复成功时保留救援入口，避免再次更新覆盖可用配置。
 - **独立流量统计**：区分实时上下行、本次连接累计、每份配置的本机月度用量，以及订阅方提供的套餐余额和到期信息。
@@ -85,7 +90,7 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 
 - **本地加密备份**：无需注册账号，使用密码加密导出配置、节点选择、置顶顺序和受支持的设置，自主选择文件保存位置。
 - **可控的数据恢复**：先解密预览，再选择合并或替换。恢复在 VPN 断开时进行，不会自行发起连接。
-- **连接详情与请求记录**：查看活跃连接、代理链、匹配规则及流量，支持关闭单条或全部活跃连接。
+- **连接详情与请求记录**：查看活跃连接、代理链、匹配规则及流量，支持关闭单条或全部活跃连接。内核已连接时，空列表也可以点「刷新」。
 - **日志与诊断**：提供分级日志、运行检查与 Geo 资源状态。诊断报告可预览、复制和分享，摘要不包含原始日志、订阅地址、节点或目标地址。
 
 详细功能、操作步骤及使用范围见 [使用指南](docs/guide/user-guide.md)。
@@ -152,7 +157,7 @@ flowchart LR
 
 ## 安装与使用
 
-**目前以源码方式发布**，暂不提供官方预编译 HAP 或应用市场安装包。
+[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -210,7 +215,7 @@ python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板源码里程碑为 `v0.3.0 (1000012)`，对应同名 Git tag；仅记录源码，不代表安装包或应用市场发布。历史标签 `v0.2.0` 对应构建 1000004，保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.0 更新说明](docs/release-notes/v0.3.0.md)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板版本为 `v0.3.1 (1000014)`，桌面开发者预览为 `v0.2.1 (1000013)`，独立标签与 Release。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.1 更新说明](docs/release-notes/v0.3.1.md)。
 
 ## 参与项目
 
@@ -229,6 +234,7 @@ bash scripts/check-no-secrets.sh
 | --- | --- |
 | [ArchieFu](https://github.com/ArchieFu) | 订阅 UA 兼容、AnyTLS 支持与构建安装指南（[PR #1](https://github.com/LanceC417/clashh/pull/1)） |
 | [KorionCN](https://github.com/KorionCN) | 主代理组、出口 IP 检测、后台通知、构建及 VPN/RPC 稳定性改进（[PR #2](https://github.com/LanceC417/clashh/pull/2)）；订阅解析缓存、首页代理组快照、VPN 恢复提速、连接失败清理与隐私政策完善（[PR #3](https://github.com/LanceC417/clashh/pull/3)） |
+| [Hpyer](https://github.com/hpyer) | 外部代理供应商支持、隐藏组全局出口兼容、供应商界面及同名节点测速（[PR #5](https://github.com/LanceC417/clashh/pull/5)） |
 
 按首次 PR 合并顺序记录；感谢所有通过 Issue、测试与反馈帮助项目成长的朋友。
 

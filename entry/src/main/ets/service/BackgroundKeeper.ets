@@ -37,6 +37,11 @@ interface NoticeTraffic {
   down: number;
 }
 
+interface SpecialScenarioResult {
+  started: boolean;
+  continuousTaskId: number;
+}
+
 function noticeRate(value: number): string {
   if (!Number.isFinite(value) || value < 0) return '—';
   if (value < 1024) return String(Math.round(value)) + ' B/s';
@@ -64,6 +69,8 @@ class BackgroundKeeper {
   private specialScenario: boolean = false;
   /** 长时任务返回的通知 id，用于把系统那条通用文案换成自己的实况窗内容。 */
   private notificationId: number = -1;
+  /** 长时任务 id：回滚旧申请时只取消该任务，避免误停新一轮保活。 */
+  private continuousTaskId: number = -1;
   /** 自定义通知是否成功（失败则保持系统默认通知，不影响保活）。 */
   private customNotice: boolean = false;
   /** 定期刷新实况窗的定时器，避免 10 分钟无进度更新被系统取消任务。 */
@@ -97,27 +104,35 @@ class BackgroundKeeper {
       if (gen !== this.generation) {
         return;
       }
-      this.specialScenario = await this.trySpecialScenario(context, agent);
+      const specialResult: SpecialScenarioResult = await this.trySpecialScenario(context, agent);
       if (gen !== this.generation) {
-        await this.rollbackBackgroundRunning(context);
+        if (specialResult.started) {
+          await this.rollbackBackgroundRunning(context, specialResult.continuousTaskId);
+        }
         return;
       }
-      if (!this.specialScenario) {
+      if (!specialResult.started) {
         const result = await backgroundTaskManager.startBackgroundRunning(context, BACKGROUND_MODES, agent);
+        const taskId: number = typeof result.continuousTaskId === 'number' && result.continuousTaskId >= 0
+          ? result.continuousTaskId : -1;
         if (gen !== this.generation) {
-          await this.rollbackBackgroundRunning(context);
+          await this.rollbackBackgroundRunning(context, taskId);
           return;
         }
+        this.specialScenario = false;
         this.notificationId = result.notificationId;
+        this.continuousTaskId = taskId;
         // 把系统那条「正在运行数据传输任务，删除通知后任务将停止」换成自己的文案。
         // 失败（常见 202 系统 API 权限校验失败）就保留系统默认通知，绝不影响保活。
-        await this.tryCustomNotice();
+        await this.tryCustomNotice('', result.notificationId, gen);
         if (gen !== this.generation) {
-          await this.rollbackBackgroundRunning(context);
+          await this.rollbackBackgroundRunning(context, taskId);
           return;
         }
       } else {
+        this.specialScenario = true;
         this.notificationId = -1;
+        this.continuousTaskId = specialResult.continuousTaskId;
         this.customNotice = false;
       }
       this.active = true;
@@ -135,12 +150,25 @@ class BackgroundKeeper {
     }
   }
 
-  private async rollbackBackgroundRunning(context: common.Context): Promise<void> {
-    this.active = false;
-    this.specialScenario = false;
-    this.notificationId = -1;
-    this.customNotice = false;
-    this.stopNoticeTimer();
+  private async rollbackBackgroundRunning(context: common.Context, taskId: number): Promise<void> {
+    if (taskId >= 0) {
+      if (taskId === this.continuousTaskId) {
+        return;
+      }
+      try {
+        await backgroundTaskManager.stopBackgroundRunning(context, taskId);
+      } catch (error) {
+        const err = error as BusinessError;
+        console.warn(TAG, `按任务 ID 回滚旧长时任务失败 id=${taskId} code=${err.code} msg=${err.message}`);
+      }
+      return;
+    }
+    // 平台未返回 taskId 时，无参 stopBackgroundRunning 会取消当前 Ability 的全部任务；
+    // 若新一轮保活已启动或正在申请，不能误停新会话。
+    if (this.active || this.pending) {
+      console.warn(TAG, '旧长时任务缺少 taskId 且新一轮保活已接管，跳过无参回滚以避免误停新任务');
+      return;
+    }
     try {
       await backgroundTaskManager.stopBackgroundRunning(context);
     } catch (error) {
@@ -168,6 +196,7 @@ class BackgroundKeeper {
       this.active = false;
       this.specialScenario = false;
       this.notificationId = -1;
+      this.continuousTaskId = -1;
       this.customNotice = false;
       this.stopNoticeTimer();
     }
@@ -191,6 +220,7 @@ class BackgroundKeeper {
     this.pending = false;
     this.active = false;
     this.notificationId = -1;
+    this.continuousTaskId = -1;
     this.customNotice = false;
     this.stopNoticeTimer();
     if (this.cancelRegistered && this.cancelCallback !== undefined) {
@@ -235,10 +265,10 @@ class BackgroundKeeper {
     }
   }
 
-  private async trySpecialScenario(context: common.Context, agent: WantAgent): Promise<boolean> {
+  private async trySpecialScenario(context: common.Context, agent: WantAgent): Promise<SpecialScenarioResult> {
     if (!this.supportsSpecialScenario()) {
       console.info(TAG, '当前系统低于 API 22，不探测特殊场景长时任务，直接使用 dataTransfer');
-      return false;
+      return { started: false, continuousTaskId: -1 };
     }
     try {
       const request = new backgroundTaskManager.ContinuousTaskRequest();
@@ -251,7 +281,7 @@ class BackgroundKeeper {
       request.wantAgent = agent;
       if (!request.isModeSupported()) {
         console.warn(TAG, '特殊场景模式不被设备支持，回退 dataTransfer');
-        return false;
+        return { started: false, continuousTaskId: -1 };
       }
       const auth = await request.checkSpecialScenarioAuth(context);
       console.info(TAG, '特殊场景授权结果: ' + JSON.stringify(auth));
@@ -259,15 +289,17 @@ class BackgroundKeeper {
       const once = backgroundTaskManager.UserAuthResult.GRANTED_ONCE;
       if (auth !== always && auth !== once) {
         console.warn(TAG, '未获特殊场景授权（需 ACL KEEP_BACKGROUND_RUNNING_SYSTEM），回退 dataTransfer');
-        return false;
+        return { started: false, continuousTaskId: -1 };
       }
       const result = await backgroundTaskManager.startBackgroundRunning(context, request);
+      const taskId: number = typeof result.continuousTaskId === 'number' && result.continuousTaskId >= 0
+        ? result.continuousTaskId : -1;
       console.info(TAG, '特殊场景长时任务已启动: ' + JSON.stringify(result));
-      return true;
+      return { started: true, continuousTaskId: taskId };
     } catch (error) {
       const err = error as BusinessError;
       console.warn(TAG, `特殊场景长时任务不可用(code=${err.code}, ${err.message})，回退 dataTransfer`);
-      return false;
+      return { started: false, continuousTaskId: -1 };
     }
   }
 
@@ -283,8 +315,10 @@ class BackgroundKeeper {
    * 且 dataTransfer 需要配 downloadTemplate 模板。
    * 任何一步失败（常见 202 系统 API 权限校验失败）都只是不生效，保活照旧。
    */
-  private async tryCustomNotice(rates: string = ''): Promise<void> {
-    if (this.notificationId < 0) {
+  private async tryCustomNotice(rates: string = '',
+    targetNotificationId: number = this.notificationId,
+    expectedGeneration: number = this.generation): Promise<void> {
+    if (targetNotificationId < 0 || expectedGeneration !== this.generation) {
       return;
     }
     try {
@@ -300,7 +334,7 @@ class BackgroundKeeper {
         'progressValue': 0
       };
       const request: notificationManager.NotificationRequest = {
-        id: this.notificationId,
+        id: targetNotificationId,
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
           systemLiveView: {
@@ -317,13 +351,18 @@ class BackgroundKeeper {
         updateOnly: true
       };
       await notificationManager.publish(request);
+      if (expectedGeneration !== this.generation || this.notificationId !== targetNotificationId) {
+        return;
+      }
       this.customNotice = true;
       this.lastPublished = Date.now();
       this.lastNotice = title + text;
     } catch (error) {
       const err = error as BusinessError;
-      this.lastPublished = Date.now();
-      this.customNotice = false;
+      if (expectedGeneration === this.generation && this.notificationId === targetNotificationId) {
+        this.lastPublished = Date.now();
+        this.customNotice = false;
+      }
       console.warn(TAG, `自定义长时任务通知失败(code=${err.code})，保留系统默认通知`);
     }
   }
@@ -332,6 +371,7 @@ class BackgroundKeeper {
     if (!this.active || this.notificationId < 0 || this.updating) return;
     if (!this.customNotice && Date.now() - this.lastPublished < 60000) return;
     const id = this.notificationId;
+    const gen = this.generation;
     this.updating = true;
     try {
       let rates = '';
@@ -345,7 +385,9 @@ class BackgroundKeeper {
           // Never replace a failed sample with a fabricated zero rate.
         }
       }
-      if (this.active && this.notificationId === id) await this.tryCustomNotice(rates);
+      if (this.active && this.generation === gen && this.notificationId === id) {
+        await this.tryCustomNotice(rates, id, gen);
+      }
     } finally {
       this.updating = false;
     }
@@ -376,6 +418,7 @@ class BackgroundKeeper {
       this.pending = false;
       this.specialScenario = false;
       this.notificationId = -1;
+      this.continuousTaskId = -1;
       this.customNotice = false;
       this.stopNoticeTimer();
       if (this.cancelObserver !== undefined) {

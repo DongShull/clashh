@@ -5,8 +5,8 @@ import { DOCS, REPO_URL } from '../data/content.js';
 const boundaries = [
   {
     label: '发布方式',
-    title: '只发布源码，没有现成安装包',
-    text: '仓库不提供现成的 HAP 或签名材料，也没有上架应用商店；需要按 GitHub 上的指南在自己的电脑上安装。源码版本与变更说明以仓库当前记录为准。',
+    title: 'HAP 需要自行签名',
+    text: '手机和平板版 v0.3.1、电脑预览版 v0.2.1 分别发布。请按设备选取版本，核对 SHA256SUMS.txt 后自行签名。',
   },
   {
     label: '服务边界',
@@ -15,8 +15,8 @@ const boundaries = [
   },
   {
     label: '设备要求',
-    title: 'HarmonyOS 6.1 及以上的 ARM64 真机',
-    text: '兼容 API 23 及以上，targetSdk 为 26.0.0。VPN / TUN 需要真机调试签名和系统授权，模拟器无法验证 VPN 行为。',
+    title: '请按设备核对系统版本',
+    text: '手机和平板需 HarmonyOS 6.1（API 23）及以上，电脑邀测面向 HarmonyOS 7（API 26）的 ARM64 设备。VPN / TUN 需真机和系统授权。',
   },
   {
     label: '功能支持',
@@ -39,22 +39,22 @@ const boundaries = [
           <p class="kicker">边界与发布方式</p>
           <h2 id="boundaries-title" class="section-title">开始之前，先说清楚。</h2>
           <p class="section-lead">
-            ClashH 开源、免费，也只发布源码：没有现成安装包，内核和安装包都需要按 GitHub 上的说明在自己的电脑上准备。也不附带订阅或代理服务。
+            ClashH 免费开源。GitHub 提供源码和未签名构建，不能直接安装。配置和节点需自行准备，项目不提供订阅或代理服务。
           </p>
 
           <aside class="source-card">
             <span class="source-card__tag">
               <AppIcon name="lock" :size="13" />
-              只发源码 · 开源发布
+              源码与构建产物
             </span>
-            <h3>没有安装包，因为从源码开始。</h3>
-            <p>仓库里是完整源码、安装指南和构建脚本，不是来源不明的二进制。懂技术的朋友可以照着文档自己动手，每一步都看得见。</p>
+            <h3>选择对应设备的版本</h3>
+            <p>已发布的安装包不包含最新的内核依赖更新。建议开发者从对应分支构建并自行签名。</p>
             <div class="source-card__actions">
               <a class="btn btn--light" :href="DOCS.build" target="_blank" rel="noopener noreferrer">
                 构建指南
               </a>
-              <a class="source-card__link" :href="REPO_URL" target="_blank" rel="noopener noreferrer">
-                GitHub 仓库
+              <a class="source-card__link" :href="REPO_URL + '/releases'" target="_blank" rel="noopener noreferrer">
+                GitHub Releases
                 <AppIcon name="arrow-up-right" :size="14" />
               </a>
             </div>

@@ -1,3 +1,4 @@
+import { PageFade } from '../common/PageTransition';
 import { showClashToast, showClashDialog } from '../common/ClashPopup';
 // ConfigurationPage：配置页
 // 功能：订阅列表、扫码/链接/文件导入、新建、启用/更新/删除
@@ -6,7 +7,8 @@ import { immersiveDestinationTitle, immersiveRootTitle, observeDestinationVisibi
 import { ClashClient, I18n, Profile, ProfileType } from 'proxy_core';
 import { SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { detectBarcode, scanBarcode, scanCore } from '@kit.ScanKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { ProfileRepository, ProfileStoreData, ProfilePresentationData } from '../service/ProfileRepository';
@@ -20,6 +22,7 @@ import { refreshAllCards } from '../service/CardStateStore';
 import { tryAcquireProfileLease, releaseProfileLease } from '../service/ProfileOperationLease';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
+import { ProxyProvidersSection } from '../components/ProxyProvidersSection';
 
 
 // 编辑、更新与置顶采用 API 26 原生交互材质；删除保留明确红色，不以半透明冲淡风险。
@@ -53,6 +56,7 @@ export struct ConfigurationPage {
   @State private pinChanging: boolean = false;
   private swipeBusy: boolean = false;
   private client: ClashClient = ClashClient.getInstance();
+  @State private pageFade: PageFade = new PageFade();
   private pathStack: NavPathStack = new NavPathStack();
   onDestinationVisibilityChanged: (visible: boolean) => void = () => {};
   @StorageLink('ClashH.profileChangeEpoch') @Watch('onProfileChanged') profileChangeEpoch: number = 0;
@@ -64,7 +68,9 @@ export struct ConfigurationPage {
   @State recoveringUid: string = '';
   private refreshEpoch: number = 0;
   private pageAlive: boolean = false;
+  private scanning: boolean = false;
   @State profiles: Profile[] = [];
+  @State private providerRefreshTick: number = 0;
   @State currentUid: string = '';
   @State urlInput: string = '';
   @State loading: boolean = false;
@@ -118,6 +124,7 @@ export struct ConfigurationPage {
       if (warning.length > 0) {
         this.toast(warning);
       }
+      this.providerRefreshTick += 1;
     } catch (e) {
       if (!this.pageAlive || epoch !== this.refreshEpoch) return;
       // 只记录错误类型，不记录订阅地址等私密端点。
@@ -133,44 +140,90 @@ export struct ConfigurationPage {
 
   /** 解析扫描结果：兼容订阅地址与 ss/vmess/vless/trojan/hysteria/tuic/anytls 分享链接 */
   parseScanResult(rawValue: string): string {
-    return normalizeProfileInput(rawValue);
+    const value = normalizeProfileInput(rawValue);
+    return isHttpSubscription(value) || isShareLinkPayload(value) ? value : '';
   }
 
-  /** 扫码导入（调用 @kit.ScanKit） */
+  /** 先选来源。读取相册二维码时不启动相机，也不在相机预览上叠加图库。 */
   async scanQR(): Promise<void> {
+    if (this.scanning || this.loading || !this.active || !this.pageAlive) return;
+    this.scanning = true;
+    const previousInput = this.urlInput;
     try {
-      // Default Scan Kit UI uses system-scoped camera access. No app CAMERA permission.
-      if (!canIUse('SystemCapability.Multimedia.Scan.Core')) {
-        this.toast(I18n.t('config_scan_unsupported'));
-        return;
-      }
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.QR_CODE],
-        enableMultiMode: true,
-        enableAlbum: true
-      };
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
-        if (deviceInfo.apiAvailable('26.0.0') && !scanCore.isDefaultScanSupported()) {
-          this.toast(I18n.t('config_scan_unsupported'));
-          return;
-        }
-        const result = await scanBarcode.startScanForResult(ctx, options);
-        // Only consume decoded text; no raw camera frame or selected image is stored by ClashH.
-        const url = this.parseScanResult(result.originalValue);
-        if (url) {
-          this.urlInput = url;
-          this.toast(I18n.t('config_scan_recognized'));
-        } else {
-          this.toast(I18n.t('config_scan_invalid'));
-        }
+      const raw = await this.readQRCode();
+      if (raw === null) return;
+      if (!this.pageAlive || !this.active || this.urlInput !== previousInput) return;
+      const url = this.parseScanResult(raw);
+      if (url) {
+        this.urlInput = url;
+        this.toast(I18n.t('config_scan_recognized'));
       } else {
-        this.toast(I18n.t('config_scan_unsupported'));
+        this.toast(I18n.t('config_scan_invalid'));
       }
-    } catch (e) {
-      const err = e as BusinessError;
-      this.toast(I18n.t('config_scan_failed', err.message));
+    } finally {
+      this.scanning = false;
     }
+  }
+
+  private async readQRCode(): Promise<string | null> {
+    if (!canIUse('SystemCapability.Multimedia.Scan.Core')) {
+      this.toast(I18n.t('config_scan_unsupported'));
+      return null;
+    }
+    try {
+      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+        let camera = true;
+        if (deviceInfo.apiAvailable('26.0.0')) {
+          camera = scanCore.isDefaultScanSupported();
+        }
+        const album = canIUse('SystemCapability.FileManagement.PhotoAccessHelper.Core');
+        if (!camera && !album) {
+          this.toast(I18n.t('config_scan_unsupported'));
+          return null;
+        }
+        let fromAlbum = !camera;
+        if (camera && album) {
+          const choice = await showClashDialog(this.getUIContext(), {
+            title: I18n.t('config_scan_qr'),
+            buttons: [
+              { text: I18n.t('config_scan_album'), color: $r('app.color.brand') },
+              { text: I18n.t('config_scan_camera'), color: $r('app.color.brand') },
+              { text: I18n.t('common_cancel'), color: $r('sys.color.font_secondary') }
+            ]
+          }).catch(() => null);
+          if (!choice || (choice.index !== 0 && choice.index !== 1) || !this.pageAlive || !this.active) return null;
+          fromAlbum = choice.index === 0;
+        }
+
+        if (fromAlbum) {
+          const options = new photoAccessHelper.PhotoSelectOptions();
+          options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+          options.maxSelectNumber = 1;
+          options.isPhotoTakingSupported = false;
+          options.isPreviewForSingleSelectionSupported = false;
+          options.globalMovingPhotoState = photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_DISABLED;
+          const selection = await new photoAccessHelper.PhotoViewPicker().select(options);
+          if (!this.pageAlive || !this.active || !selection.photoUris.length) return null;
+          // 仅将用户选中的 URI 交给 Scan Kit，不读取图片字节、不保存路径。
+          const codes = await detectBarcode.decode({ uri: selection.photoUris[0] },
+            { scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false });
+          return codes.length === 1 ? codes[0].originalValue : '';
+        } else {
+          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          const result = await scanBarcode.startScanForResult(ctx, {
+            scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: true, enableAlbum: false
+          });
+          return result.originalValue;
+        }
+      }
+      this.toast(I18n.t('config_scan_unsupported'));
+    } catch (e) {
+      const code = (e as BusinessError).code;
+      if (this.pageAlive && this.active && code !== scanCore.ScanErrorCode.SCAN_SERVICE_CANCELED) {
+        this.toast(I18n.t('config_scan_failed', String(code ?? 'unknown')));
+      }
+    }
+    return null;
   }
 
   /** 从链接导入：HTTPS 走订阅下载，节点分享链接在本地转成 Clash 配置 */
@@ -601,6 +654,8 @@ export struct ConfigurationPage {
       this.ProfileRoot()
     }
     .mode(NavigationMode.Stack)
+    .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation) =>
+      this.pageFade.create(this.getUIContext(), from, to, operation))
     .title($r('app.string.tab_config'), this.configurationTitle)
     .titleMode(NavigationTitleMode.Mini)
     .hideBackButton(true)
@@ -677,6 +732,12 @@ export struct ConfigurationPage {
               .swipeAction(this.profileSwipeOptions(p))
           // 包含检查结果、自动检查开关与套餐，避免未变化下载复用陈旧卡片。
           }, (p: Profile) => subscriptionRowKey(p, this.hasRescue(p.uid), this.hasCleanup(p.uid)))
+          ListItem() {
+            ProxyProvidersSection({ active: this.active && this.appForeground,
+              refreshEpoch: this.providerRefreshTick, currentProfileUid: this.currentUid,
+              onProvidersUpdated: () => { this.profileChangeEpoch += 1; },
+              onToast: (msg: string) => { this.toast(msg); } })
+          }.width('100%').constraintSize({ maxWidth: 720 })
         }
       }
       .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
@@ -779,6 +840,7 @@ export struct ConfigurationPage {
         isEnabled: !this.savingMetadata,
         action: () => { this.saveProfileMetadata(); }
       }])
+      .opacity(this.pageFade.opacityFor(name))
       .hideBackButton(false)
       .width('100%')
       .height('100%')
