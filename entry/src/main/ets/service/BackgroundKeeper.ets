@@ -413,6 +413,12 @@ class BackgroundKeeper {
       return;
     }
     this.cancelCallback = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+      if ((!this.active && !this.pending) ||
+        (this.continuousTaskId >= 0 && info.id >= 0 && info.id !== this.continuousTaskId) ||
+        (this.pending && !this.active && this.continuousTaskId < 0)) {
+        console.info(TAG, `忽略非当前会话的长时任务取消回调 id=${info.id}`);
+        return;
+      }
       ++this.generation;
       this.active = false;
       this.pending = false;

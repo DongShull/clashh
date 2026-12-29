@@ -824,23 +824,27 @@ export class ProxyViewModel {
    * 切换成功后的列表刷新与持久化是 best-effort，失败只记录告警，不能误报“切换失败”。
    */
   async setMode(mode: string): Promise<void> {
+    const uid = this.profileUid;
     this.cancelDelayTests();
-    const client = await this.ensureInteractiveClient();
+    const client = this.canUseCurrentClient() ? this.client : await this.ensureInteractiveClient(uid);
+    if (uid !== this.profileUid) return;
     await client.request(RpcMethod.SetOptionState, [JSON.stringify({ mode })], 35000);
-    // 内核已切换。作废切换前发出的列表查询，避免旧响应晚到覆盖新的 GLOBAL.now。
-    const epoch = ++this.refreshEpoch;
-    this.mode = mode;
-    this.loading = false;
-    this.waitingForCore = false;
-    this.error = '';
-    this.notify();
-    try {
-      // 不能只改模式标签：立即读取内核实际的 GLOBAL 选择并更新代理组。
-      await this.queryGroups(epoch, client);
-    } catch (error) {
-      console.warn('[ProxyViewModel] 模式切换后刷新代理组失败: ' + (error as Error).message);
+    if (uid === this.profileUid) {
+      // 内核已切换。仅在仍处于同一配置时刷新本地代理组，避免作废新配置的 refreshEpoch。
+      const epoch = ++this.refreshEpoch;
+      this.mode = mode;
+      this.loading = false;
+      this.waitingForCore = false;
+      this.error = '';
+      this.notify();
+      try {
+        // 不能只改模式标签：立即读取内核实际的 GLOBAL 选择并更新代理组。
+        await this.queryGroups(epoch, client);
+      } catch (error) {
+        console.warn('[ProxyViewModel] 模式切换后刷新代理组失败: ' + (error as Error).message);
+      }
     }
-    // 先公布已确认的新模式和刷新后的真实 GLOBAL.now，再写偏好；落盘慢或失败不能拖住出口显示刷新。
+    // SetOptionState 已在内核全局生效：即使期间切换了配置，也必须同步广播并持久化模式偏好，防止内核与磁盘失步。
     notifyProxyModeChanged();
     try {
       // 持久化，避免重启后回到配置文件里的模式。
@@ -852,7 +856,9 @@ export class ProxyViewModel {
     } catch (error) {
       console.warn('[ProxyViewModel] 模式持久化失败（内核已切换）: ' + (error as Error).message);
     }
-    this.notify();
+    if (uid === this.profileUid) {
+      this.notify();
+    }
   }
 
   /**
@@ -863,9 +869,7 @@ export class ProxyViewModel {
   async selectProxy(groupName: string, proxyName: string): Promise<void> {
     const uid = this.profileUid;
     const repository = this.repository;
-    const client = (!this.context || uid.length === 0 || this.client.getState() === ClashClientState.Connected)
-      ? this.client
-      : await this.ensureInteractiveClient();
+    const client = this.canUseCurrentClient() ? this.client : await this.ensureInteractiveClient(uid);
     if (uid !== this.profileUid) return;
     const raw = await client.request(RpcMethod.ChangeProxy, [groupName, proxyName]);
     // 成功时内核返回空串（VpnAbility 转成 {"status":"ok"}）；其他结构按失败处理。
@@ -895,20 +899,36 @@ export class ProxyViewModel {
     } catch (error) {
       console.warn('[ProxyViewModel] 切换后刷新代理组失败: ' + (error as Error).message);
     }
-    this.notify();
+    if (uid === this.profileUid) {
+      this.notify();
+    }
   }
 
-  /** 离线 20s 预热回收后，节点/模式切换同样需要按需拉起预览内核。 */
-  private async ensureInteractiveClient(): Promise<ClashClient> {
-    if (!this.context || this.profileUid.length === 0 || this.client.getState() === ClashClientState.Connected) {
+  private canUseCurrentClient(): boolean {
+    return !this.context || this.profileUid.length === 0 || this.client.getState() === ClashClientState.Connected;
+  }
+
+  /** 离线 20s 预热回收后，节点/模式切换同样需要等待共享读租约并按需拉起预览内核。 */
+  private async ensureInteractiveClient(expectedUid: string): Promise<ClashClient> {
+    if (this.canUseCurrentClient()) {
       return this.client;
     }
-    const uid = this.profileUid;
-    const client = await ensureCoreProfile(this.context as common.UIAbilityContext, uid);
-    if (uid === this.profileUid) {
-      this.client = client;
+    const context = this.context as common.UIAbilityContext;
+    const token = await waitForPreviewReadLease((): boolean => expectedUid === this.profileUid);
+    if (expectedUid !== this.profileUid) {
+      if (token !== 0) releaseProfileLease(token);
+      return this.client;
     }
-    return client;
+    if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
+    try {
+      const client = await ensureCoreProfile(context, expectedUid, false, false, token);
+      if (expectedUid === this.profileUid) {
+        this.client = client;
+      }
+      return client;
+    } finally {
+      releaseProfileLease(token);
+    }
   }
 
   /** 本地立即落地选择：组对象与 proxies 映射引用同一批对象。 */
@@ -969,16 +989,15 @@ export class ProxyViewModel {
     if (!this.context) return this.client;
     const context = this.context as common.UIAbilityContext;
     const uid = this.profileUid;
-    const stillValid = (): boolean => run === this.delayGroupRun;
-    const token = await waitForPreviewReadLease(stillValid);
+    const token = await waitForPreviewReadLease((): boolean => run === this.delayGroupRun);
     if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
     try {
       const store = await new ProfileRepository(context).list();
-      if (!stillValid() || uid.length === 0 || store.current !== uid) {
+      if (run !== this.delayGroupRun || uid.length === 0 || store.current !== uid) {
         throw new Error(I18n.t('subscription_operation_busy'));
       }
       const client = await ensureCoreProfile(context, uid, false, false, token);
-      if (!stillValid() || uid !== this.profileUid) {
+      if (run !== this.delayGroupRun || uid !== this.profileUid) {
         throw new Error(I18n.t('subscription_operation_busy'));
       }
       this.client = client;

@@ -171,4 +171,19 @@ func TestNativeArgumentBounds(t *testing.T) {
 	if !validNativeID("abc") || validNativeID("") || validNativeID(strings.Repeat("x", MaxNativeIDBytes+1)) {
 		t.Fatal("native id bounds check failed")
 	}
+	for _, unsafeID := range []string{"../escape", "a/b", `a\b`, "a\x00b"} {
+		if validNativeID(unsafeID) {
+			t.Fatalf("validNativeID(%q) should reject path traversal / NUL", unsafeID)
+		}
+	}
+	for _, okProvider := range []string{"HK/SG", "US \\ JP", "Provider..1"} {
+		if !validProviderName(okProvider) {
+			t.Fatalf("validProviderName(%q) should accept valid YAML provider key", okProvider)
+		}
+	}
+	for _, badProvider := range []string{"", "   ", "a\x00b", strings.Repeat("x", MaxNativeIDBytes+1)} {
+		if validProviderName(badProvider) {
+			t.Fatalf("validProviderName(%q) should reject invalid provider key", badProvider)
+		}
+	}
 }

@@ -3,6 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +95,31 @@ func TestCloseUnownedTUNFD_NilErrorDoesNotClose(t *testing.T) {
 	closeUnownedTUNFD(dupFd, nil, fds.close)
 	if fds.closes[dupFd] != 0 {
 		t.Fatalf("dupFd closed on nil error: %d", fds.closes[dupFd])
+	}
+}
+
+func TestSingTunOverlayTransformsPinnedServerSource(t *testing.T) {
+	const serverPath = "core/listener/sing_tun/server.go"
+	if _, err := os.Stat(serverPath); os.IsNotExist(err) {
+		t.Skip("core/ not initialized; skipping pinned sing_tun/server.go overlay check")
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	cmd := exec.Command(py, "-B", "-c",
+		`import pathlib, prepare_ohos_tun_overlay as ov; `+
+			`src = pathlib.Path("core/listener/sing_tun/server.go").read_text(); `+
+			`print(ov.mihomo_sing_tun_fd_ownership(src), end="")`)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("mihomo_sing_tun_fd_ownership failed: %v\n%s", err, string(out))
+	}
+	transformed := string(out)
+	if !strings.Contains(transformed, "if l.tunIf != nil {\n\t\t\t\terr = clashHTUNFDOwnedError{err: err}\n\t\t\t}") {
+		t.Fatal("transformed server.go missing expected defer l.tunIf ownership wrap")
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "server.go", transformed, parser.AllErrors); err != nil {
+		t.Fatalf("transformed server.go failed Go syntax parse: %v", err)
 	}
 }

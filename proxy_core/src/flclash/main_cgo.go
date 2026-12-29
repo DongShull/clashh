@@ -338,16 +338,16 @@ func getExternalProviders(env js.Env, this js.Value, args []js.Value) any {
 func updateExternalProvider(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve("provider name required")
+		safeResolve(promise, "provider name required")
 		return promise
 	}
 	name, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
-	if !validNativeID(name) {
-		promise.Resolve("invalid provider name")
+	if !validProviderName(name) {
+		safeResolve(promise, "invalid provider name")
 		return promise
 	}
 	handleUpdateExternalProvider(name, func(errMsg string) {
-		promise.Resolve(errMsg)
+		safeResolve(promise, errMsg)
 	})
 	return promise
 }

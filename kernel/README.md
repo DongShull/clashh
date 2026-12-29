@@ -72,7 +72,7 @@ export GO_OHOS=/path/to/go-ohos
 | CGO | `CGO_ENABLED=1`，CC 为 OHOS clang（`--target=aarch64-linux-ohos` + sysroot） |
 | 构建模式 | `-buildmode=c-shared` |
 | 构建标签 | `-tags "ohos with_gvisor"` |
-| 调试信息 | `-gcflags="all=-N -l"`，不 strip |
+| 优化与符号 | 启用默认编译优化，`-trimpath -buildvcs=false -ldflags "-s -w"` |
 
 构建完成后按下方方法核对内核产物及 HAP 引用，VPN/TUN 功能还需在目标设备上测试。
 

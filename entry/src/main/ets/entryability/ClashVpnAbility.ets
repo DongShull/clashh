@@ -516,21 +516,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
     return JSON.stringify(sample);
   }
 
-  private async clearProtectionIfVpnGone(expectedEpoch?: number): Promise<void> {
+  private async clearProtectionIfVpnGone(expectedEpoch: number): Promise<void> {
     const gone = await waitForNetworkEvidence(async (): Promise<boolean | null> => {
       const active = await isOwnVpnActive();
       return active === null ? null : !active;
     }, 2500, 100);
-    if (!gone) {
-      return;
-    }
-    if (expectedEpoch !== undefined) {
-      if (this.lifecycleEpoch === expectedEpoch && !this.running) {
-        pauseSocketProtection(true);
-      }
-      return;
-    }
-    if (!this.running && !this.startInProgress) {
+    if (gone && this.lifecycleEpoch === expectedEpoch && !this.running && !this.startInProgress) {
       pauseSocketProtection(true);
     }
   }
@@ -640,7 +631,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.Reset:
         this.captureMonthlyTraffic();
         resetTraffic();
-        this.monthlyTraffic.begin(this.monthlyAppliedProfileId, this.readNativeConnectionCounters(), Date.now());
+        if (this.running) {
+          this.monthlyTraffic.begin(this.monthlyAppliedProfileId, this.readNativeConnectionCounters(), Date.now());
+        }
         return '{"status":"ok"}';
       case RpcMethod.SetLogObserver:
         this.observeLogs(client);
@@ -800,12 +793,18 @@ class ClashVpnServiceImpl extends ClashVpnService {
       try {
         tunFd = await this.getTunFd();
       } catch (error) {
+        if (startEpoch === this.lifecycleEpoch) {
+          this.startInProgress = false;
+        }
         pauseSocketProtection(false);
         await this.clearProtectionIfVpnGone(startEpoch);
         throw error as Error;
       }
       lap('getTunFd');
       if (tunFd < 0) {
+        if (startEpoch === this.lifecycleEpoch) {
+          this.startInProgress = false;
+        }
         pauseSocketProtection(false);
         await this.clearProtectionIfVpnGone(startEpoch);
         throw new Error(I18n.t('vpn_tun_create_failed'));
@@ -864,6 +863,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
         lap('anchor');
         return JSON.stringify({ status: 'ok', running: true });
       } catch (error) {
+        if (startEpoch === this.lifecycleEpoch) {
+          this.startInProgress = false;
+        }
         pauseSocketProtection(false);
         try { stopTun(); } catch (_) {}
         try { stopListener(); } catch (_) {}

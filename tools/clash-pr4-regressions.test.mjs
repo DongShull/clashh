@@ -144,6 +144,76 @@ test('fully offline testDelay pauses socket protection and completes probe', asy
   assert.deepEqual(events, ['pauseSocketProtection(true)', 'asyncTestDelay']);
 });
 
+test('failed startCore resets startInProgress immediately during teardown so offline testDelay is not bypassed', async () => {
+  const src = readEts('entryability/ClashVpnAbility.ets');
+  const startCoreSrc = extractMethod(src, '  private async startCore(): Promise<string> {', '\n  private async confirmSocketProtection(');
+  const testDelaySrc = extractMethod(src, '  private async testDelay(proxyName: string', '\n  private async testDelayBatch(');
+  const clearProtSrc = extractMethod(src, '  private async clearProtectionIfVpnGone(', '\n  /**\n   * 单帧 RPC 分发');
+  const teardownPoll = deferred();
+  const events = [];
+
+  const Impl = new Function(
+    'TAG', 'I18n', 'hilog', 'AppState', 'DEFAULT_TEST_URL',
+    'isOwnVpnActive', 'installSocketProtection', 'pauseSocketProtection',
+    'startListener', 'listenerStartStatus', 'startTun', 'getTunDiagnostics',
+    'asyncTestDelay', 'waitForNetworkEvidence', 'stopTun', 'stopListener',
+    stripTypeScriptTypes(`
+      class FakeSuper { async stopVpn() {} }
+      class Impl extends FakeSuper {
+        running = false;
+        startInProgress = false;
+        lifecycleEpoch = 0;
+        startedAt = 0;
+        lastMonthlyObservation = 0;
+        monthlyTimer = -1;
+        monthlyAppliedProfileId = 'p1';
+        trafficSessionAnchor = null;
+        monthlyTraffic = { async load() {}, begin() {}, observe() {}, suspend() {}, dispose() {} };
+        async init() {}
+        async getTunFd() { throw new Error('user_cancelled_vpn'); }
+        async protectProcess() {}
+        readNativeConnectionCounters() { return { up: 0, down: 0 }; }
+        async waitForNativeTunnel() {}
+        async writeSessionAnchor() {}
+        confirmSocketProtection() {}
+        captureMonthlyTraffic() {}
+        ${startCoreSrc}
+        ${testDelaySrc}
+        ${clearProtSrc}
+      }
+    `) + '\nreturn Impl;'
+  )(
+    '[ClashVpnAbility]',
+    { t: (k) => k },
+    { info: () => {}, warn: () => {} },
+    { setCoreRunning: () => {} },
+    'http://example.invalid',
+    async () => false,
+    () => { events.push('installSocketProtection'); return true; },
+    (clear) => { events.push(`pauseSocketProtection(${String(clear)})`); },
+    () => true,
+    () => ({ ok: true }),
+    () => true,
+    () => '',
+    async () => { events.push('asyncTestDelay'); return '{"delay":30,"failure":"ok","elapsedMs":30,"phase":"complete"}'; },
+    async () => teardownPoll.promise,
+    () => {},
+    () => {}
+  );
+
+  const svc = new Impl();
+  const startPromise = svc.startCore();
+  await flushMicrotasks();
+  assert.equal(svc.startInProgress, false, 'startInProgress must be false while awaiting teardown check');
+
+  // Offline probe arriving during failed start teardown checks isOwnVpnActive() and unblocks protection.
+  const raw = await svc.testDelay('fixture');
+  assert.match(raw, /30/);
+  teardownPoll.resolve(true);
+  await assert.rejects(startPromise, /user_cancelled_vpn/);
+  assert.ok(events.indexOf('pauseSocketProtection(true)') < events.indexOf('asyncTestDelay'));
+});
+
 // --- Finding 3: BackgroundKeeper stale rollback must not cancel newer session B ---
 function loadBackgroundKeeper(mockBtm, timers) {
   const src = readEts('service/BackgroundKeeper.ets');
@@ -225,6 +295,38 @@ test('BackgroundKeeper late start A cancels only its own taskId and keeps B and 
   assert.equal(activeTimers.size, 1);
   assert.equal(stopAllCalls.length, 1, 'stale A must not invoke no-ID stopBackgroundRunning');
   assert.deepEqual(stopIdCalls, [101], 'stale A must cancel only its own taskId');
+});
+
+test('BackgroundKeeper ignores late continuousTaskCancel from stale task A while processing cancel for active B', async () => {
+  let cancelListener = null;
+  const observedCancels = [];
+  let nextTaskId = 101;
+  const keeper = loadBackgroundKeeper({
+    on: (ev, cb) => { if (ev === 'continuousTaskCancel') cancelListener = cb; },
+    off: () => { cancelListener = null; },
+    startBackgroundRunning: async () => ({ notificationId: 20, continuousTaskId: nextTaskId++ }),
+    stopBackgroundRunning: async () => {}
+  }, { setInterval: () => 1, clearInterval: () => {} });
+
+  keeper.setCancelObserver((id, reason) => { observedCancels.push([id, reason]); });
+  const ctx = { applicationInfo: { name: 'com.example.clashh' } };
+  // Start and stop A (101); delayed cancel arriving while idle must be ignored.
+  await keeper.start(ctx, true);
+  await keeper.stop(ctx);
+  cancelListener({ id: 101, reason: 1 });
+  assert.deepEqual(observedCancels, [], 'delayed cancel after intentional stop must not fire observer');
+
+  // Start B (102); late cancel for old task 101 must be ignored.
+  await keeper.start(ctx, true);
+  assert.equal(keeper.isActive(), true);
+  cancelListener({ id: 101, reason: 1 });
+  assert.equal(keeper.isActive(), true);
+  assert.deepEqual(observedCancels, []);
+
+  // Genuine cancel callback for active task 102 must deactivate B and notify observer.
+  cancelListener({ id: 102, reason: 2 });
+  assert.equal(keeper.isActive(), false);
+  assert.deepEqual(observedCancels, [[102, 2]]);
 });
 
 test('BackgroundKeeper late start A without taskId never cancels active B, but cancels when idle', async () => {
@@ -430,22 +532,72 @@ test('MonthlyTrafficRecorder in-flight load failure after suspend does not arm r
   assert.equal(pendingTimers.size, 0);
 });
 
-// --- Merge verification: ProxyViewModel.selectProxy offline wake + UID guard + GLOBAL preselection ---
-test('ProxyViewModel.selectProxy wakes offline core, persists GLOBAL preselection, and ignores stale profile writes', async () => {
+test('MonthlyTrafficRecorder concurrent load awaits in-flight read and dispose blocks timer resurrection', async () => {
+  const now = Date.now();
+  const readDeferred = deferred();
+  const pendingTimers = new Map();
+  let timerSeq = 1;
+  const { MonthlyTrafficRecorder, localTrafficMonth } = loadMonthlyRecorder({
+    OpenMode: { WRITE_ONLY: 1, CREATE: 2, TRUNC: 4 },
+    async access() { return true; },
+    readText() { return readDeferred.promise; },
+    async open() { return { fd: 3 }; },
+    async write() {},
+    async fsync() {},
+    async close() {},
+    async rename() {},
+    async unlink() {}
+  }, {
+    setTimeout: (fn, ms) => { const id = timerSeq++; pendingTimers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { pendingTimers.delete(id); }
+  });
+
+  const recorder = new MonthlyTrafficRecorder({ filesDir: '/tmp/fixture' });
+  const firstLoad = recorder.load();
+  await flushMicrotasks();
+  recorder.suspend();
+
+  let secondResolved = false;
+  const secondLoad = recorder.load().then(() => { secondResolved = true; });
+  await flushMicrotasks();
+  assert.equal(secondResolved, false, 'reconnect load() must await in-flight readSaved()');
+
+  readDeferred.resolve(JSON.stringify({ version: 2, month: localTrafficMonth(now), rows: [], gaps: [] }));
+  await Promise.all([firstLoad, secondLoad]);
+  assert.equal(secondResolved, true);
+
+  // After dispose(), begin/observe across month rollover must never arm writeTimer.
+  recorder.dispose();
+  recorder.begin('p1', { up: 0, down: 0 }, now + 40 * 24 * 3600 * 1000);
+  recorder.observe('p1', { up: 100, down: 200 }, now + 40 * 24 * 3600 * 1000 + 1000);
+  assert.equal(pendingTimers.size, 0, 'disposed recorder must never schedule timers');
+});
+
+// --- Merge verification: ProxyViewModel.selectProxy & setMode offline wake + UID guard + GLOBAL preselection ---
+test('ProxyViewModel wakes offline core for GLOBAL preselection and mode switch, and blocks stale profile writes', async () => {
   const planSrc = stripImportsAndExports(readEts('viewmodel/MainProxyPlan.ets'));
   const vmSrc = stripImportsAndExports(readEts('viewmodel/ProxyViewModel.ets'));
-  const ensureDeferred = deferred();
+  const ensureSelectDeferred = deferred();
+  const setModeRpcDeferred = deferred();
   const saved = [];
   const requested = [];
+  const persistedModes = [];
   let wakeCalls = 0;
+  let currentMode = 'rule';
 
   const liveClient = {
     getState: () => 'connected',
     async request(method, params) {
       requested.push([method, params]);
       if (method === 'ChangeProxy') return '{"status":"ok"}';
+      if (method === 'SetOptionState') {
+        const parsed = JSON.parse(params[0]);
+        if (parsed.mode === 'direct') return setModeRpcDeferred.promise;
+        currentMode = parsed.mode;
+        return '{"status":"ok"}';
+      }
       return JSON.stringify({
-        mode: 'rule',
+        mode: currentMode,
         proxies: {
           GLOBAL: { name: 'GLOBAL', type: 'Selector', now: 'ExitA', all: ['DIRECT', 'ExitA'] },
           DIRECT: { name: 'DIRECT', type: 'Direct' },
@@ -459,6 +611,8 @@ test('ProxyViewModel.selectProxy wakes offline core, persists GLOBAL preselectio
     async request() { throw new Error('must wake core first'); }
   };
 
+  let leaseAcquires = 0;
+  let leaseReleases = 0;
   const { ProxyViewModel } = new Function(
     'I18n', 'ClashClient', 'ClashClientState', 'RpcMethod', 'isProxyGroup',
     'ensureCoreProfile', 'waitForPreviewReadLease', 'releaseProfileLease',
@@ -471,17 +625,17 @@ test('ProxyViewModel.selectProxy wakes offline core, persists GLOBAL preselectio
     { Connected: 'connected' },
     { ChangeProxy: 'ChangeProxy', QueryProxyGroup: 'QueryProxyGroup', SetOptionState: 'SetOptionState' },
     (t) => t === 'Selector',
-    async () => { wakeCalls++; return wakeCalls === 1 ? liveClient : ensureDeferred.promise; },
-    async () => 1,
+    async () => { wakeCalls++; return wakeCalls <= 2 ? liveClient : ensureSelectDeferred.promise; },
+    async () => ++leaseAcquires,
+    () => { leaseReleases++; },
     () => {},
     () => {},
-    () => {},
-    async () => {},
+    async (_ctx, m) => { persistedModes.push(m); },
     () => {},
     class {}
   );
 
-  // 1) Offline wake-up + GLOBAL preselection persistence.
+  // 1) Offline preselect GLOBAL -> offline switch to global mode preserves ExitA and acquires/releases read leases.
   const vm = new ProxyViewModel();
   vm.context = {};
   vm.client = offlineClient;
@@ -498,17 +652,43 @@ test('ProxyViewModel.selectProxy wakes offline core, persists GLOBAL preselectio
   };
   await vm.selectProxy('GLOBAL', 'ExitA');
   assert.equal(wakeCalls, 1);
+  assert.equal(leaseAcquires, 1);
+  assert.equal(leaseReleases, 1);
   assert.deepEqual(saved, [['profile-1', 'GLOBAL', 'ExitA']]);
   assert.equal(vm.savedGlobal, 'ExitA');
 
-  // 2) Switching profile during offline wake-up prevents stale write into the new profile.
+  // Simulate 20s preview release before user taps Global mode.
+  vm.client = offlineClient;
+  await vm.setMode('global');
+  assert.equal(wakeCalls, 2);
+  assert.equal(leaseAcquires, 2);
+  assert.equal(leaseReleases, 2);
+  assert.equal(vm.mode, 'global');
+  assert.equal(vm.groups.find((g) => g.name === 'GLOBAL')?.now, 'ExitA');
+  assert.deepEqual(persistedModes, ['global']);
+  const rpcCountAfterGlobal = requested.length;
+  assert.equal(rpcCountAfterGlobal, 4);
+
+  // 2) Switching profile during offline wake-up in selectProxy sends NO stale ChangeProxy RPC and persists nothing.
   vm.client = offlineClient;
   const staleSelect = vm.selectProxy('GLOBAL', 'ExitA');
   await flushMicrotasks();
   vm.profileUid = 'profile-2';
   vm.savedGlobal = 'NewExit';
-  ensureDeferred.resolve(liveClient);
+  ensureSelectDeferred.resolve(liveClient);
   await staleSelect;
+  assert.equal(requested.length, rpcCountAfterGlobal, 'stale selectProxy must not issue ChangeProxy RPC');
   assert.equal(saved.length, 1, 'stale selection must not persist after profile switch');
   assert.equal(vm.savedGlobal, 'NewExit');
+
+  // 3) Switching profile during in-flight SetOptionState keeps global mode persisted on disk without clobbering new profile UI state.
+  vm.client = liveClient;
+  const staleMode = vm.setMode('direct');
+  await flushMicrotasks();
+  vm.profileUid = 'profile-3';
+  vm.mode = 'rule';
+  setModeRpcDeferred.resolve('{"status":"ok"}');
+  await staleMode;
+  assert.equal(vm.mode, 'rule', 'stale setMode must not clobber new profile UI mode');
+  assert.deepEqual(persistedModes, ['global', 'direct'], 'committed core SetOptionState must still persist global mode');
 });

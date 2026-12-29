@@ -148,6 +148,14 @@ func validNativeID(id string) bool {
 	return !strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..") && !strings.ContainsRune(id, 0)
 }
 
+// validProviderName：外部供应商名仅用于内存 map 键查找，允许包含 / 或 ..，但必须非空、不超长且不含 NUL。
+func validProviderName(name string) bool {
+	if len(name) > MaxNativeIDBytes || strings.TrimSpace(name) == "" {
+		return false
+	}
+	return !strings.ContainsRune(name, 0)
+}
+
 // errIsTUNFDOwned 判断错误是否发生在 sing_tun.Listener 接管 TUN fd 之后。
 // 接管后的失败由 Listener.Close 负责关闭 fd，外层不得重复 close。
 func errIsTUNFDOwned(err error) bool {
