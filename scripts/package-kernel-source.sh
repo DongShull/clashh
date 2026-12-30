@@ -67,16 +67,19 @@ if ! grep -q "DefaultRequestNotify" "$SRC/mihomo/tunnel/statistic/request_notify
   exit 1
 fi
 
-# 源码包不需要 Git 历史
+# Verify the fetched commit before removing public Git history, then record
+# the full patched tree so the history-free archive remains buildable.
+[[ "$(git -C "$SRC/mihomo" rev-parse HEAD)" == "$MIHOMO_COMMIT" ]]
 rm -rf "$SRC/mihomo/.git"
 
 echo "==> 复制封装与构建脚本"
 mkdir -p "$SRC/proxy_core/src"
 rsync -a \
-  --exclude 'core' --exclude 'build' --exclude 'libs' --exclude '*.so' \
+  --exclude 'core' --exclude 'build' --exclude 'libs' --exclude '*.so' --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
   "$ROOT_DIR/proxy_core/src/flclash/" "$SRC/proxy_core/src/flclash/"
 ln -s ../../../mihomo "$SRC/proxy_core/src/flclash/core"
 cp -R "$ROOT_DIR/kernel" "$SRC/kernel"
+python3 "$SRC/kernel/source-snapshot.py" record "$SRC/mihomo" "$MIHOMO_COMMIT" "$SRC/kernel/source-snapshot.json"
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE.md" "$SRC/"
 
 cat > "$SRC/SOURCE-README.md" <<EOF

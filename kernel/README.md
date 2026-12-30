@@ -17,7 +17,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `proxy_core/src/flclash/core/` | `./init_core.sh` 生成的构建用源码（锁定提交 + 补丁），不提交 |
-| `mihomo/` | 本地 mihomo `Alpha` 参考源码（不跟踪）；`./init_core.sh local` 会把 `core/` 链接到它 |
+| `mihomo/` | 本地 mihomo 参考源码（不跟踪）；`./init_core.sh local` 会把 `core/` 链接到它 |
 | `upstream.sh` | 内核版本锁定（仓库、分支、提交） |
 | `patches/` | 本项目对 mihomo 的补丁 |
 
@@ -29,12 +29,12 @@
 | 项 | 值 |
 | --- | --- |
 | 上游仓库 | <https://github.com/MetaCubeX/mihomo> |
-| 分支 | `Alpha` |
-| 提交 | `f295ba6da4928af24f6f4c15f732e728b045db0a` |
-| 关于页版本 | mihomo v1.19.30+8 (Alpha) |
+| 上游稳定标签 | `v1.19.36` |
+| 提交 | `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0` |
+| 关于页版本 | mihomo v1.19.36 |
 | 补丁 | `patches/0001-request-notify.patch`、`patches/0002-provider-cache-isolation.patch` |
 
-应用内版本标识是对应上游稳定版的可读说明：锁定提交相对 [v1.19.30](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.30) [领先 8 个提交、落后 0 个](https://github.com/MetaCubeX/mihomo/compare/v1.19.30...f295ba6da4928af24f6f4c15f732e728b045db0a)，不是未修改的正式版；本项目额外应用下列补丁。升级时须同步核对版本基线、领先提交数及锁定提交。
+应用内标识为上游稳定版 [v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)，对应锁定提交 `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0`，领先提交数为 0；实际构建仍额外应用下列本项目补丁。历史 v0.4.1 继续使用原 Alpha 固定提交。
 
 补丁内容：在 `tunnel/statistic` 增加 `RequestNotify` 回调，供没有 HTTP Controller 的原生客户端
 记录“请求记录”页面数据（9 行，2 个文件）。
@@ -55,13 +55,13 @@ cd proxy_core/src/flclash
 ./init_core.sh          # 克隆锁定提交并应用 kernel/patches/ 下的补丁
 ```
 
-`./init_core.sh` 需要访问 GitHub（`git fetch` 锁定提交，失败时回退到 `Alpha` 分支再 checkout）。
+`./init_core.sh` 需要访问 GitHub（`git fetch` 锁定提交，失败时回退到锁定标签再 checkout）。
 `kernel/patches/*.patch` 会按文件名顺序全部应用（0001 后再 0002）；成功后检查
 `core/tunnel/statistic/request_notify.go` 的 `DefaultRequestNotify` 与
 `core/constant/provider_cache.go` 的 `ProviderCachePath` 是否存在。
 
 `./init_core.sh local` 不联网，改为把 `core/` 链接到仓库根的 `mihomo/`，用于本地开发调试；
-需要自行保证该源码已包含补丁。
+需要检出精确锁定提交，以工作区改动形式应用补丁；旧版本不会被直接复用。
 
 ## 构建
 
@@ -120,7 +120,7 @@ GPL-3.0 要求分发编译产物时提供对应源码。若分发**公开源码�
 ./scripts/package-kernel-source.sh <版本号>
 ```
 
-生成 `dist/clashh-kernel-src-<版本号>.tar.gz`（含锁定提交的 mihomo 源码、补丁、`proxy_core`
+生成 `dist/clashh-kernel-src-<版本号>.tar.gz`（含锁定提交的 mihomo 源码、补丁、完整导出源码指纹、`proxy_core`
 封装与构建脚本），与 HAP 上传到同一个 Release。
 
 **边界**：该源码包不包含、也不适用于历史测试包（1000009）中的预编译 ClashBox core；详见

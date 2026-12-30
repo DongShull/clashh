@@ -15,7 +15,7 @@ Content-Transfer-Encoding: 8bit
  create mode 100644 tunnel/statistic/request_notify.go
 
 diff --git a/tunnel/statistic/manager.go b/tunnel/statistic/manager.go
-index c69746d..6bf2241 100644
+index c69746dbcbac1d8fb1cc7f22e7bd538a3e62385c..6bf2241466c1e03e05f5de5bf4a4c2c37f663d19 100644
 --- a/tunnel/statistic/manager.go
 +++ b/tunnel/statistic/manager.go
 @@ -38,6 +38,9 @@ type Manager struct {
@@ -30,7 +30,7 @@ index c69746d..6bf2241 100644
  
 diff --git a/tunnel/statistic/request_notify.go b/tunnel/statistic/request_notify.go
 new file mode 100644
-index 0000000..563c34f
+index 0000000000000000000000000000000000000000..563c34fc4bd36577ced5094c1edfedb3891317d3
 --- /dev/null
 +++ b/tunnel/statistic/request_notify.go
 @@ -0,0 +1,6 @@
@@ -40,6 +40,3 @@ index 0000000..563c34f
 +type RequestNotify func(c Tracker)
 +
 +var DefaultRequestNotify RequestNotify
--- 
-2.54.0 (Apple Git-157)
-

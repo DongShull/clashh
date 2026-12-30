@@ -497,7 +497,7 @@ index 86fb3948fea9ffece37658a241cc89c674aa288f..02ea930fbfc2d8915f0bd8364aee81aa
 +	return v
 +}
 diff --git a/config/config.go b/config/config.go
-index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f9457a36e 100644
+index a993c153c803e63505d067fd063ef9ba400d6efe..03f27197b4d46d9fd855affea203b667becac536 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -8,6 +8,7 @@ import (
@@ -508,7 +508,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	"time"
  	_ "unsafe"
  
-@@ -466,14 +467,29 @@ type RawConfig struct {
+@@ -473,14 +474,29 @@ type RawConfig struct {
  	ClashForAndroid RawClashForAndroid `yaml:"clash-for-android" json:"clash-for-android"`
  }
  
@@ -539,7 +539,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  }
  
  func DefaultRawConfig() *RawConfig {
-@@ -617,6 +633,22 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
+@@ -625,6 +641,22 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
  }
  
  func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
@@ -562,7 +562,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	config := &Config{}
  	log.Infoln("Start initial configuration in progress") //Segment finished in xxm
  	startTime := time.Now()
-@@ -630,8 +662,10 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -638,8 +670,10 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  	// We need to temporarily apply some configuration in general and roll back after parsing the complete configuration.
  	// The loading and downloading of geodata in the parseRules and parseRuleProviders rely on these.
  	// This implementation is very disgusting, but there is currently no better solution
@@ -575,7 +575,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  
  	controller, err := parseController(rawCfg)
  	if err != nil {
-@@ -684,7 +718,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -692,7 +726,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  
  	log.Infoln("Geodata Loader mode: %s", geodata.LoaderName())
  	log.Infoln("Geosite Matcher implementation: %s", geodata.SiteMatcherName())
@@ -584,7 +584,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	if err != nil {
  		return nil, err
  	}
-@@ -710,7 +744,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -718,7 +752,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  
  	parseIPV6(rawCfg) // must before DNS and Tun
  
@@ -593,7 +593,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	if err != nil {
  		return nil, err
  	}
-@@ -1011,8 +1045,11 @@ func parseListeners(cfg *RawConfig) (listeners map[string]C.InboundListener, err
+@@ -1019,8 +1053,11 @@ func parseListeners(cfg *RawConfig) (listeners map[string]C.InboundListener, err
  	return
  }
  
@@ -607,7 +607,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	ruleProviders = map[string]P.RuleProvider{}
  	// parse rule provider
  	for name, mapping := range cfg.RuleProvider {
-@@ -1400,7 +1437,7 @@ func parseNameServerPolicy(nsPolicy *orderedmap.OrderedMap[string, any], adapter
+@@ -1414,7 +1451,7 @@ func parseNameServerPolicy(nsPolicy *orderedmap.OrderedMap[string, any], adapter
  	return policy, nil
  }
  
@@ -616,7 +616,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  	cfg := rawCfg.DNS
  	if cfg.Enable && len(cfg.NameServer) == 0 {
  		return nil, fmt.Errorf("if DNS configuration is turned on, NameServer cannot be empty")
-@@ -1531,7 +1568,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
+@@ -1546,7 +1583,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
  			pool, err := fakeip.New(fakeip.Options{
  				IPNet:       dnsCfg.FakeIPRange,
  				Size:        1000,
@@ -625,7 +625,7 @@ index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f
  			})
  			if err != nil {
  				return nil, err
-@@ -1543,7 +1580,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
+@@ -1558,7 +1595,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
  			pool6, err := fakeip.New(fakeip.Options{
  				IPNet:       dnsCfg.FakeIPRange6,
  				Size:        1000,
@@ -1896,10 +1896,10 @@ index 4eacfd7ceb4edd7b63660e011b846c957d29272f..a4fc65e36d11c049d994389f1171e084
  	if err := geodata.InitGeoIP(); err != nil {
  		log.Errorln("can't initial GeoIP: %s", err)
 diff --git a/rules/common/geosite.go b/rules/common/geosite.go
-index 58e0217ee020f6b96c570a00128a0f4e3853b28e..8d10b51637c71444400d581550d04d20f6c84c0d 100644
+index 9e7a11b735b58130f3c8d170c297d7969fafa01d..413eb30b25b443468f627bb6500c36ffbef81310 100644
 --- a/rules/common/geosite.go
 +++ b/rules/common/geosite.go
-@@ -62,16 +62,18 @@ func (gs *GEOSITE) GetRecodeSize() int {
+@@ -64,16 +64,18 @@ func (gs *GEOSITE) GetRecodeSize() int {
  }
  
  func NewGEOSITE(country string, adapter string) (*GEOSITE, error) {

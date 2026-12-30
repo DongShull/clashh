@@ -42,7 +42,15 @@ GO_OHOS="${GO_OHOS:-go-ohos}"
 
 TOOLCHAIN="$OHOS_NATIVE_HOME/llvm"
 OUTPUT="$SCRIPT_DIR/../../libs/$OUTDIR/libflclash.so"
-CORE_VERSION="${CORE_VERSION:-$(git -C "$CORE_DIR" describe --tags --always --dirty 2>/dev/null || echo development)}"
+# shellcheck source=../../../kernel/upstream.sh
+source "$SCRIPT_DIR/../../../kernel/upstream.sh"
+# Use the exact stable tag in the embedded native version, not the dirty suffix
+# from the intentionally applied local patches.
+DEFAULT_CORE_VERSION="${MIHOMO_COMMIT:0:7}"
+if [[ "$MIHOMO_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  DEFAULT_CORE_VERSION="$MIHOMO_BRANCH"
+fi
+CORE_VERSION="${CORE_VERSION:-$DEFAULT_CORE_VERSION}"
 
 if [ ! -x "$GO_OHOS" ] && ! command -v "$GO_OHOS" >/dev/null 2>&1; then
   echo "错误：未找到 go-ohos。请设置 GO_OHOS=/path/to/go-ohos/bin/go" >&2
@@ -60,6 +68,24 @@ if [ ! -e "$CORE_DIR" ] && [ ! -L "$CORE_DIR" ]; then
   echo "错误：未找到内核源码 core/，请先运行 ./init_core.sh" >&2
   exit 1
 fi
+
+# Guard the upgrade boundary before any vendor/build work.
+if [[ -e "$CORE_DIR/.git" ]]; then
+  if [[ "$(git -C "$CORE_DIR" rev-parse HEAD 2>/dev/null || true)" != "$MIHOMO_COMMIT" ]]; then
+    echo "错误：core 与 kernel/upstream.sh 的锁定提交不一致，请保留旧目录后重新初始化。" >&2
+    exit 1
+  fi
+else
+  # Official corresponding-source archives intentionally omit Git history.
+  # Validate the exact exported patched tree against its release manifest.
+  python3 "$SCRIPT_DIR/../../../kernel/source-snapshot.py" verify "$CORE_DIR" "$MIHOMO_COMMIT" "$SCRIPT_DIR/../../../kernel/source-snapshot.json"
+fi
+for patch_file in "$SCRIPT_DIR"/../../../kernel/patches/*.patch; do
+  if ! git -C "$CORE_DIR" apply --reverse --check "$patch_file"; then
+    echo "错误：core 缺少或修改了锁定补丁 $(basename "$patch_file")" >&2
+    exit 1
+  fi
+done
 
 # ---- 编译环境 ----
 export CC="$TOOLCHAIN/bin/clang"

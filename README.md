@@ -29,7 +29,7 @@
 </p>
 
 > [!NOTE]
-> **鸿蒙手机、平板与电脑统一正式版 v0.4.1**
+> **鸿蒙手机、平板与电脑统一正式版 v0.4.2**
 >
 > 面向 HarmonyOS 7（API 26）ARM64 电脑 / 2in1，独立适配六个原生桌面模块，支持 TUN / 本地代理、配置编辑、监控、流量账本及桌面增强功能。欢迎拥有鸿蒙电脑真机的开发者参与测试。
 >
@@ -37,11 +37,11 @@
 >
 > 电脑适配已纳入 main，手机和平板保留原生界面；电脑兼容性仍持续收集真机反馈。历史桌面预览：[v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1)。
 
-**构建提示**　main 已进入 v0.4.2（未发布），最新正式版仍为 v0.4.1；鸿蒙 Go 1.26.5 beta1。请按[构建指南](docs/build.md)自行编译和签名。完整变更见 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
+**构建提示**　当前统一正式版 v0.4.2，鸿蒙 Go 1.26.5 beta1。请按[构建指南](docs/build.md)自行编译和签名。完整变更见 [v0.4.2 更新说明](docs/release-notes/v0.4.2.md)。
 
 ## 关于 ClashH
 
-自 v0.4.1 起，应用安装后显示为 **ClashBorbo**。本次仅调整应用名称，项目及开源仓库仍为 ClashH，官网、内核、包名、原有配置和使用方式不变。
+自 v0.4.1 起，应用安装后显示为 **ClashBorbo**。项目及开源仓库仍为 ClashH，官网、包名、原有配置和使用方式不因名称调整而改变。
 
 ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，基于 **mihomo 内核**，旨在让鸿蒙设备上的网络代理更加简单、易用，同时保留进阶用户所需的配置灵活性。
 
@@ -70,7 +70,7 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 </p>
 </details>
 
-<sub>v0.4.1 首页为手机真机实拍，配置名、节点名和月用量使用脱敏示例值，折线为真实采样；其余界面为当前版本模拟器实拍。</sub>
+<sub>v0.4.1 首页为手机真机实拍，配置名、节点名和月用量使用脱敏示例值，折线为真实采样；其余界面为 v0.4.1 模拟器实拍。</sub>
 
 ## 鸿蒙电脑端
 
@@ -210,7 +210,7 @@ flowchart LR
 | --- | --- |
 | 应用层 | ArkTS · ArkUI，原生 HAP |
 | 网络层 | HarmonyOS VPN 扩展、mihomo、gVisor 网络栈 |
-| 内核构建 | mihomo `v1.19.30+8 (Alpha)` @ `f295ba6`，锁定上游提交，通过 go-ohos 与 OHOS NDK 构建 |
+| 内核构建 | mihomo `v1.19.36` @ `d3dadab`（含本项目补丁），锁定上游提交，通过 go-ohos 与 OHOS NDK 构建 |
 | 进程通信 | LocalSocket + RPC，NAPI 连接 ArkTS 与 Go 内核 |
 | 数据存储 | 本地配置文件与应用偏好，独立流量账本 |
 | 密码学 | HarmonyOS CryptoArchitectureKit，AES-256-GCM 与 PBKDF2-SHA256 |
@@ -249,7 +249,7 @@ flowchart LR
 
 ## 安装与使用
 
-[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.1 的未签名构建产物；旧版本作为历史记录保留。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
+[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.2 的未签名构建产物；旧版本作为历史记录保留。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -307,7 +307,7 @@ python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机、平板、电脑的最新正式版为 `v0.4.1 (1000016)`；main 为 `v0.4.2 (1000017)` 未发布开发版本，v0.4.0 是统一源码基线。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机、平板、电脑的最新正式版为 `v0.4.2 (1000017)`；v0.4.0 是统一源码基线。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.4.2 更新说明](docs/release-notes/v0.4.2.md)。
 
 ## 参与项目
 

@@ -1,10 +1,10 @@
 export const REPO_URL = 'https://github.com/LanceC417/clashh';
 const desktopBranch = 'main';
 const desktopDocs = REPO_URL + '/blob/' + desktopBranch + '/docs/guide/';
-const unifiedVersion = 'v0.4.1';
+const unifiedVersion = 'v0.4.2';
 export const DESKTOP = {
   version: unifiedVersion,
-  build: '1000016',
+  build: '1000017',
   release: REPO_URL + '/releases/tag/' + unifiedVersion,
   source: REPO_URL + '/tree/' + desktopBranch,
   install: desktopDocs + 'zero-to-device-install.md',

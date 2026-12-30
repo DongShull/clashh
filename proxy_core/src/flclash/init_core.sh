@@ -23,6 +23,12 @@ CORE_DIR="$SCRIPT_DIR/core"
 source "$KERNEL_DIR/upstream.sh"
 
 if [ -e "$CORE_DIR" ] || [ -L "$CORE_DIR" ]; then
+  # Never silently reuse a previous version just because its patch markers exist.
+  EXISTING_COMMIT="$(git -C "$CORE_DIR" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "$EXISTING_COMMIT" != "$MIHOMO_COMMIT" ]]; then
+    echo "错误：现有 core 版本与锁定提交不一致（${EXISTING_COMMIT} != ${MIHOMO_COMMIT}）。请先移到别处保留再初始化。" >&2
+    exit 1
+  fi
   if [[ -f "$CORE_DIR/go.mod" ]] &&
      grep -q "DefaultRequestNotify" "$CORE_DIR/tunnel/statistic/request_notify.go" &&
      grep -q "ProviderCachePath" "$CORE_DIR/constant/provider_cache.go" 2>/dev/null; then
@@ -35,6 +41,11 @@ fi
 
 if [ "${1:-clone}" = "local" ]; then
   echo "==> 软链接到仓库根的 mihomo/（请确认已包含 kernel/patches 的补丁）"
+  LOCAL_COMMIT="$(git -C "$ROOT_DIR/mihomo" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "$LOCAL_COMMIT" != "$MIHOMO_COMMIT" ]]; then
+    echo "错误：本地 mihomo 必须检出锁定提交并以工作区补丁形式应用适配。" >&2
+    exit 1
+  fi
   if [[ ! -f "$ROOT_DIR/mihomo/go.mod" ]] ||
      ! grep -q "DefaultRequestNotify" "$ROOT_DIR/mihomo/tunnel/statistic/request_notify.go" ||
      ! grep -q "ProviderCachePath" "$ROOT_DIR/mihomo/constant/provider_cache.go" 2>/dev/null; then

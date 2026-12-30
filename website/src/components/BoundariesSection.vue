@@ -6,7 +6,7 @@ const boundaries = [
   {
     label: '发布方式',
     title: 'HAP 需要自行签名',
-    text: '手机、平板及鸿蒙电脑统一 v0.4.1，历史版本继续保留。下载请核对 SHA256SUMS.txt 后自行签名。',
+    text: '手机、平板及鸿蒙电脑统一 v0.4.2，历史版本继续保留。下载请核对 SHA256SUMS.txt 后自行签名。',
   },
   {
     label: '服务边界',

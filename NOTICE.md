@@ -13,8 +13,8 @@ Copyright (C) 2026 ClashH contributors
 
 ClashH 是独立开发与维护的客户端项目。项目借鉴和复用了若干开源项目的实现与资源，并按照 GPL-3.0 第 5 条保留相应的修改和来源说明：
 
-- **内核**：公开源码构建使用 [mihomo](https://github.com/MetaCubeX/mihomo) `Alpha` 分支提交
-  `f295ba6da4928af24f6f4c15f732e728b045db0a`（GPL-3.0），并在其上应用
+- **内核**：公开源码构建使用 [mihomo](https://github.com/MetaCubeX/mihomo) `v1.19.36` 稳定版标签对应提交
+  `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0`（GPL-3.0），并在其上应用
   [kernel/patches/0001-request-notify.patch](kernel/patches/0001-request-notify.patch)：
   在 `tunnel/statistic` 增加 `RequestNotify` 回调，供没有 HTTP Controller 的原生客户端记录
   “请求记录”页面数据（2 个文件、9 行）。版本锁定见 [kernel/upstream.sh](kernel/upstream.sh)，
@@ -34,7 +34,7 @@ ClashH 是独立开发与维护的客户端项目。项目借鉴和复用了若�
 
 | 组件 | 用途 | 在本项目中的形态 | 许可证状态 |
 | --- | --- | --- | --- |
-| [mihomo](https://github.com/MetaCubeX/mihomo)（`Alpha` @ `f295ba6`） | 代理内核 | 源码 + 本项目补丁，构建进 `libflclash.so` | GPL-3.0（已确认，上游仓库声明） |
+| [mihomo](https://github.com/MetaCubeX/mihomo)（`v1.19.36` @ `d3dadab`） | 代理内核 | 源码 + 本项目补丁，构建进 `libflclash.so` | GPL-3.0（已确认，上游仓库声明） |
 | [ClashBox](https://github.com/xiaobaigroup/ClashBox) | 内核封装参考；品牌图案与历史 UI 资源参考；历史测试包内核来源 | 参考/复用，未随仓库分发其二进制 | GPL-3.0（2026-12-14 核对上游 LICENSE）；历史后端 core 与具体资源文件仍需逐项核对 |
 | [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) | UI 交互与类型设计参考 | 参考，未逐文件复制 | GPL-3.0（上游声明） |
 | [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) | GeoIP/GeoSite/ASN 数据 | `entry/src/main/resources/resfile/` 下的 `GeoIP.dat`、`GeoSite.dat`、`geoip.metadb`、`ASN.mmdb` | 来源与版本待逐项登记；发布前核对上游许可证与署名要求 |
@@ -64,7 +64,7 @@ ClashH 是独立开发与维护的客户端项目。项目借鉴和复用了若�
 `proxy_core` 封装与构建脚本；该源码包需与 HAP 上传到同一个 Release，并保留
 `LICENSE`、`NOTICE.md` 与版权声明。
 
-**边界说明**：该脚本只覆盖公开源码（mihomo `f295ba6` + 本项目封装）。历史测试构建
+**边界说明**：该脚本只覆盖公开源码（mihomo `d3dadab` + 本项目封装）。历史测试构建
 （versionCode 1000009）中的内核是**预编译的 ClashBox core**，不由本仓库构建，也不包含在
 该源码包内。在任何情况下
 都不应声称 `package-kernel-source.sh` 的产物对应那个预编译二进制。

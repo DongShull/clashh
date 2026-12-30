@@ -1,10 +1,10 @@
 # ClashH 功能介绍与操作指南
 
-**适用版本：v0.4.1（统一鸿蒙构建 1000016）**
+**适用版本：v0.4.2（统一鸿蒙构建 1000017）**
 
 ClashBorbo（仓库 ClashH）是一个 HarmonyOS 原生 mihomo 客户端。通过系统 VPN 接入 mihomo：在「首页」连接、切换模式和选节点，在「配置」管理订阅，在「工具」排查连接或修改设置。
 
-项目按 GPL-3.0-only 开源。[GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.1 的未签名构建产物；历史版本仍可查阅。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 项目不提供代理服务、订阅或节点。下文介绍从源码安装的方法。
+项目按 GPL-3.0-only 开源。[GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.2 的未签名构建产物；历史版本仍可查阅。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 项目不提供代理服务、订阅或节点。下文介绍从源码安装的方法。
 
 ## 适用范围
 

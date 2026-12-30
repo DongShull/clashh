@@ -9,8 +9,8 @@ test('desktop invitation links to unified release, main guide and public feedbac
   assert.ok(NAV_LINKS.some(item => item.id === 'desktop'));
   assert.equal(DESKTOP.release, REPO_URL + '/releases/tag/' + DESKTOP.version);
   assert.equal(MOBILE_RELEASE, DESKTOP.release);
-  assert.equal(DESKTOP.version, 'v0.4.1');
-  assert.equal(DESKTOP.build, '1000016');
+  assert.equal(DESKTOP.version, 'v0.4.2');
+  assert.equal(DESKTOP.build, '1000017');
   assert.match(DESKTOP.source, /tree[/]main$/);
   assert.ok(DESKTOP.guide.endsWith('/user-guide.md#真机验收清单'));
   const form = new URL(DESKTOP.feedback).searchParams.get('template');

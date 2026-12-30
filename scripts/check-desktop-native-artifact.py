@@ -31,20 +31,21 @@ PINNED_GO_TOOLCHAIN_VERSION = "go1.26.5"
 # No private branch history is required for a clean squash merge.
 # Advancing either requires a reviewed edit here (plus rebuilding/revalidating).
 PINNED_INPUTS = {
-    "kernel/patches/0001-request-notify.patch": "e3d714c8a20a51c826ba0322547365fbef873ac88c56a6ca8381e093497426de",
-    "kernel/patches/0002-provider-cache-isolation.patch": "c9326130467f1d2191bac46eb1890bbfb8d0bad9b7b8e2b5b329fa64d76ba8a3",
-    "kernel/upstream.sh": "2973874e9ea9443af52238187851e25742f0e85bbc99de6264484a7ac06c38c3",
-    "proxy_core/src/flclash/build.sh": "244673c1dfd8665a78480de5d520d45578728b5cdf712d1e1ea69991bfed0e78",
+    "kernel/source-snapshot.py": "7195847590b9214da02714f6da93c1b3ec6b9ed405b2d5f17085845c7d98f3d7",
+    "kernel/patches/0001-request-notify.patch": "c9c506735c5fc75d58d9e4b2c5fab4bfc72fd34278b8c9ded170a4082c533b72",
+    "kernel/patches/0002-provider-cache-isolation.patch": "c3bbb7ba1338c3343d28cbd3ccf2c696e2b41aac8f755f1016dc4851240f6fbb",
+    "kernel/upstream.sh": "e475abd2db2aacb53e6738493d9427cb1125bb3af788e7e5f5d29b2f1a2a47de",
+    "proxy_core/src/flclash/build.sh": "22b5098525f6e01b22fe8163ecc5ffe24983d88c523136eb8276fadcd5508cd6",
     "proxy_core/src/flclash/common.go": "77e69846046c91649fa9d0ef0ba632f796d624eabc491cc338fea27c54827534",
     "proxy_core/src/flclash/constant.go": "5c0e47fa8f853b0e00e6eb4c962a2e8b788df181cd91d42d4223befa70d70581",
     "proxy_core/src/flclash/config_staging.go": "6c2fb32fb16c6497340e92db04b99962e1e9fe038f2c67a83e3be29f50ab8f41",
     "proxy_core/src/flclash/config_update.go": "2407f142cfa49d68438baf4f7d1525bd2a33ccdbe7858fddf632b16acf80a9b2",
     "proxy_core/src/flclash/dns_settings.go": "46d6af279e82e066260c03ce881d32e37816f9a93c2b5bd732e0f1fe4138578d",
     "proxy_core/src/flclash/fd_waiter.go": "6725c79fbdbe70ffa3e703dde8ce69a5cdb60c6ae5dbf7d9e2e8fc3b887d12da",
-    "proxy_core/src/flclash/go.mod": "7f14ab3f73512331fff3f584ac280d9455da0898a67cc58e1fbaa34ec88cbfd5",
-    "proxy_core/src/flclash/go.sum": "244cc07e7823fc7d0b87023d9794e95c61d4a97d96d5e38b148e90ac4ca35d16",
+    "proxy_core/src/flclash/go.mod": "c586d1d379c09742c930153f604becc603abac2cd770379d5729f1b7a6f28e9b",
+    "proxy_core/src/flclash/go.sum": "eb59c8c37a6c7bd10800951242f8fecf1a0226bd4bd35e2e9901276e8330fe41",
     "proxy_core/src/flclash/hub.go": "9677e0f6b8ac8b5bbc3b77814669dfaa8b65fc2b6ca687d140f84e4163443420",
-    "proxy_core/src/flclash/init_core.sh": "4eb863f1ff0e0090d8012c6c48811ede1c27d3ca10db7bd1c74e65dea3b630d8",
+    "proxy_core/src/flclash/init_core.sh": "da21e9c6b61376ff295876b0da4562bb90ec2de28f41fc626cff22b859813377",
     "proxy_core/src/flclash/ipc.go": "02b88f68b002f55d1d111dc6dec5b7d31635f2d05aa4d9f7f9d9d83dafb9b806",
     "proxy_core/src/flclash/lib_linux.go": "8d3fe57297219a2f93ecfcf9991a164dfa8655f3abd018e213202ca57f774545",
     "proxy_core/src/flclash/libflclash.go": "d43a487423ec56d75b698048329dcbbd9a4b574a2afee741aea6cd34b2420b27",
@@ -72,7 +73,7 @@ PINNED_INPUTS = {
     "proxy_core/src/flclash/tunprobe/dns.go": "ca687fcaa2217047712dafcd7e166f28437ea897e0bf4b9b3d2ed33fb385fd54",
     "proxy_core/src/flclash/validation.go": "1dda4e86a3b876f9b346c7a3f65133ae636f5535fd778258167b04ed43ae1786",
 }
-PINNED_BINARY_SHA256 = "1eb9ef761989da0c6cf317af088f0cf1f1499c7344907bb289a43844cbed6ae7"
+PINNED_BINARY_SHA256 = "08a88363f67fc38384915badc742824d6e7295f8dd4bdb39b82efd84b326ac48"
 
 INPUT_ROOTS = ("proxy_core/src/flclash", "kernel")
 # Explicit build-input rule: Go/embedded CGO sources and build recipes/manifests.
