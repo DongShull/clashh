@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/metacubex/mihomo/component/resource"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 )
@@ -343,11 +345,24 @@ func sanitizeProviderError(err error) string {
 	return msg
 }
 
-// refreshExternalProvider：查找并刷新指定的外部代理供应商。成功返回空串，失败返回脱敏错误文本。
-func refreshExternalProvider(providers map[string]P.ProxyProvider, name string) string {
+func normalizeProviderName(name string) (string, string) {
 	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", "provider name required"
+	}
 	if !validNativeID(trimmed) {
-		return "provider name required or invalid"
+		return "", "invalid provider name"
+	}
+	return trimmed, ""
+}
+
+// refreshExternalProvider：查找并刷新指定的外部代理供应商。成功返回空串，失败返回脱敏错误文本。
+// 旧入口不携带运行身份，仅供无活动配置的纯逻辑调用与兼容测试使用；
+// 生产 NAPI/RPC 入口使用 refreshExternalProviderWithIdentity。
+func refreshExternalProvider(providers map[string]P.ProxyProvider, name string) string {
+	trimmed, msg := normalizeProviderName(name)
+	if msg != "" {
+		return msg
 	}
 	p := providers[trimmed]
 	if p == nil || p.VehicleType() == P.Compatible {
@@ -355,6 +370,60 @@ func refreshExternalProvider(providers map[string]P.ProxyProvider, name string) 
 	}
 	if err := p.Update(); err != nil {
 		return sanitizeProviderError(err)
+	}
+	return ""
+}
+
+// refreshExternalProviderWithIdentity 在刷新前后都校验调用方运行身份（强制 runtimeToken 匹配）。
+// 刷新网络请求期间不持有 applyLock，允许配置切换；但一旦配置已切换，结束后再次校验失败，
+// 返回 CONFIG_IDENTITY_MISMATCH，且不会把旧 provider 的刷新结果当成功回写当前状态。
+func refreshExternalProviderWithIdentity(getProviders func() map[string]P.ProxyProvider, name string, assertion IdentityAssertion) string {
+	trimmed, msg := normalizeProviderName(name)
+	if msg != "" {
+		return msg
+	}
+	applyLock.Lock()
+	if err := activeRuntimeIdentity.validate(assertion.RuntimeToken, assertion.ProfileID,
+		assertion.ConfigVersion, assertion.ConfigRevision); err != nil {
+		applyLock.Unlock()
+		return err.Error()
+	}
+	providers := getProviders()
+	p := providers[trimmed]
+	if p == nil || p.VehicleType() == P.Compatible {
+		applyLock.Unlock()
+		return "provider not found"
+	}
+	applyLock.Unlock()
+
+	// 网络读取期间不持锁，但每次写缓存/发布供应商状态前都用 applyLock.TryLock + 身份校验做守卫：
+	// 若配置正在应用或已切换，旧供应商刷新立即终止，不写当前 cache.db / 缓存 / 新配置状态。
+	guard := func() bool {
+		if !applyLock.TryLock() {
+			return false
+		}
+		defer applyLock.Unlock()
+		return activeRuntimeIdentity.validate(assertion.RuntimeToken, assertion.ProfileID,
+			assertion.ConfigVersion, assertion.ConfigRevision) == nil
+	}
+	var updateErr error
+	if guarded, ok := p.(interface{ UpdateGuarded(func() bool) error }); ok {
+		updateErr = guarded.UpdateGuarded(guard)
+	} else {
+		updateErr = p.Update()
+	}
+
+	applyLock.Lock()
+	defer applyLock.Unlock()
+	if err := activeRuntimeIdentity.validate(assertion.RuntimeToken, assertion.ProfileID,
+		assertion.ConfigVersion, assertion.ConfigRevision); err != nil {
+		return err.Error()
+	}
+	if updateErr != nil {
+		if errors.Is(updateErr, resource.ErrUpdateSuperseded) {
+			return "provider update superseded; retry"
+		}
+		return sanitizeProviderError(updateErr)
 	}
 	return ""
 }

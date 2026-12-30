@@ -16,6 +16,11 @@ import {
   DELAY_GOOD_MS,
   DELAY_FAIR_MS
 } from '../viewmodel/ProxyViewModel';
+import {
+  ProviderRuntimeIdentity,
+  parseProviderRuntimeIdentity,
+  sameProviderRuntimeIdentity
+} from '../service/ExternalProvider';
 
 /** QueryProviders 返回项的最小投影；只信任内核真实返回的字段，缺失即未知。 */
 interface ProviderSubscriptionDto {
@@ -41,6 +46,8 @@ interface ProviderView {
   nodeCountText: string;
   updatedText: string;
   trafficText: string;
+  /** 列表发布代次；同名供应商的旧行对象在重新发布后不能继续触发更新。 */
+  publicationToken: number;
 }
 
 /** 展示层的组投影，不修改 ViewModel 中内核返回的原始组。 */
@@ -64,6 +71,7 @@ export struct ProxyPage {
   @Prop fontScale: number = 1.0;
   @Prop compact: boolean = false;
   @Prop @Watch('handleActiveChange') active: boolean = true;
+  @StorageProp('ClashH.profileChangeEpoch') @Watch('handleProfileChange') private profileChangeEpoch: number = 0;
   // 不从父组件经 @Prop 传递原生 Context（对象会被观测包装，filesDir 等原生 getter 不可靠）；各页自行取宿主 UIAbility 上下文。
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
   /** 可选跳转；只有父壳传入时才显示前往配置的真实入口。 */
@@ -121,6 +129,18 @@ export struct ProxyPage {
   private providerEpoch: number = 0;
   private autoExpandedProfile: string = '';
   private providerProfileKey: string = '';
+  private displayProfileCacheKey: string = '';
+  private profileGeneration: number = 0;
+  private groupsTask: Promise<void> | null = null;
+  private groupsReloadQueued: boolean = false;
+  private profileRefreshDirty: boolean = false;
+  private providerTask: Promise<void> | null = null;
+  private providerReloadRequested: boolean = false;
+  /** 已发布列表绑定的完整内核身份；列表、绑定和更新权限只跟随同一份发布。 */
+  private providerRuntimeIdentity: ProviderRuntimeIdentity | null = null;
+  private providerPublicationToken: number = 0;
+  private providerUpdateSeq: number = 0;
+  private clientStateListener: ((state: ClashClientState) => void) | null = null;
   private disposed: boolean = false;
   private coreListener: ((snap: DesktopCoreSnapshot) => void) | null = null;
 
@@ -128,6 +148,7 @@ export struct ProxyPage {
     this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.disposed = false;
     this.bindCore();
+    this.bindClientState();
     this.vm.onChange = (): void => {
       this.syncViewState();
     };
@@ -140,9 +161,11 @@ export struct ProxyPage {
     this.disposed = true;
     this.stopTicker();
     this.refreshEpoch++;
-    this.providerEpoch++;
+    this.revokeProviders(true);
+    this.unbindClientState();
+    this.groupsReloadQueued = false;
+    this.profileRefreshDirty = false;
     this.refreshingGroups = false;
-    this.providerLoading = false;
     this.vm.cancelRefresh();
     this.vm.cancelDelayTests();
     this.vm.onChange = null;
@@ -161,6 +184,52 @@ export struct ProxyPage {
     }
   }
 
+  /** 当前活动配置正文变化：清掉旧配置的展开/测速/资源展示，可见时刷新，否则等 active 恢复。 */
+  private handleProfileChange(): void {
+    if (this.disposed) return;
+    this.profileRefreshDirty = true;
+    this.applyProfileInvalidation();
+    if (!this.active) return;
+    this.vm.cancelRefresh();
+    this.scheduleGroupsRefresh();
+  }
+
+  /** 递增配置代次，使旧配置的异步结果和操作状态全部失效。 */
+  private applyProfileInvalidation(): void {
+    this.profileGeneration++;
+    this.vm.cancelDelayTests();
+    this.autoExpandedProfile = '';
+    this.vm.expanded.clear();
+    this.expandedKeys = [];
+    this.testingKeys = [];
+    this.vmTestingGroups = [];
+    this.pendingTestNode = '';
+    this.pendingGroupName = '';
+    this.pendingSelectGroup = '';
+    this.pendingSelectNode = '';
+    this.modePending = '';
+    this.actionNotice = '';
+    this.actionError = '';
+    this.revokeProviders(true);
+    this.viewVersion++;
+  }
+
+  /** VM 的配置快照键变化时，旧配置的展开与测速展示不能残留。 */
+  private syncProfileDisplayKey(): void {
+    const key: string = this.vm.profileCacheKey;
+    if (key === this.displayProfileCacheKey) return;
+    this.displayProfileCacheKey = key;
+    this.autoExpandedProfile = '';
+    this.vm.expanded.clear();
+    this.expandedKeys = [];
+    this.testingKeys = [];
+    this.vmTestingGroups = [];
+    this.pendingTestNode = '';
+    this.pendingGroupName = '';
+    this.pendingSelectGroup = '';
+    this.pendingSelectNode = '';
+  }
+
   private bindCore(): void {
     if (this.coreListener !== null) return;
     const listener: (snap: DesktopCoreSnapshot) => void = (snap: DesktopCoreSnapshot): void => {
@@ -170,6 +239,10 @@ export struct ProxyPage {
       this.corePhase = snap.phase;
       this.coreConnections = snap.connections;
       this.currentEgress = snap.phase === 'connected' ? snap.currentNode : '';
+      if (snap.phase !== 'connected' && (this.providerRuntimeIdentity !== null || this.providerViews.length > 0 ||
+        this.updatingProvider.length > 0 || this.providerLoading)) {
+        this.revokeProviders(true);
+      }
     };
     this.coreListener = listener;
     desktopCore.subscribe(listener);
@@ -179,17 +252,41 @@ export struct ProxyPage {
     this.currentEgress = initial.phase === 'connected' ? initial.currentNode : '';
   }
 
+  private bindClientState(): void {
+    if (this.clientStateListener !== null) return;
+    const client: ClashClient = ClashClient.getInstance();
+    const listener: (state: ClashClientState) => void = (state: ClashClientState): void => {
+      if (state !== ClashClientState.Connected) {
+        this.revokeProviders(true);
+      }
+    };
+    if (typeof client.onStateChange === 'function') {
+      this.clientStateListener = listener;
+      client.onStateChange(listener);
+    }
+  }
+
+  private unbindClientState(): void {
+    if (this.clientStateListener === null) return;
+    const listener: (state: ClashClientState) => void = this.clientStateListener;
+    this.clientStateListener = null;
+    const client: ClashClient = ClashClient.getInstance();
+    if (typeof client.offStateChange === 'function') {
+      client.offStateChange(listener);
+    }
+  }
+
   private beginActive(): void {
     this.startTicker();
-    void this.refreshGroups();
+    this.scheduleGroupsRefresh();
   }
 
   private pausePage(): void {
     this.stopTicker();
     this.refreshEpoch++;
-    this.providerEpoch++;
+    this.revokeProviders(true);
+    this.groupsReloadQueued = false;
     this.refreshingGroups = false;
-    this.providerLoading = false;
     this.vm.cancelRefresh();
     this.vm.cancelDelayTests();
   }
@@ -210,6 +307,8 @@ export struct ProxyPage {
 
   /** VM 回调统一镜像；延迟与 testing 的推导仍由 ProxyViewModel 负责。 */
   private syncViewState(): void {
+    if (this.disposed) return;
+    this.syncProfileDisplayKey();
     this.groupsView = Array.from(this.vm.groups);
     this.modeView = this.vm.mode;
     this.vmLoading = this.vm.loading;
@@ -220,7 +319,60 @@ export struct ProxyPage {
     this.testingKeys = Array.from(this.vm.testing);
     this.vmTestingGroups = Array.from(this.vm.testingGroups);
     this.delayNow = Date.now();
+    this.revalidateProviderBinding();
     this.viewVersion++;
+  }
+
+  /** 发布列表必须与当前配置正文/内核连接一致；任一变化立即撤销展示与更新权限。 */
+  private revalidateProviderBinding(): void {
+    const identity: ProviderRuntimeIdentity | null = this.providerRuntimeIdentity;
+    if (!this.active) {
+      if (identity !== null || this.providerViews.length > 0 || this.providerLoaded ||
+        this.providerLoading || this.updatingProvider.length > 0) {
+        this.revokeProviders(true);
+      }
+      return;
+    }
+    if (!this.vm.hasProfile) {
+      if (identity !== null || this.providerViews.length > 0 || this.providerLoaded ||
+        this.providerLoading || this.updatingProvider.length > 0) {
+        this.revokeProviders(true);
+      }
+      return;
+    }
+    if (identity !== null) {
+      const mismatched: boolean = identity.profileId !== this.vm.profileKey ||
+        identity.configVersion !== this.vm.profileCacheKey ||
+        this.providerProfileKey !== this.vm.profileKey ||
+        this.vm.profileCacheKey.length === 0;
+      const disconnected: boolean = this.corePhase !== 'connected' ||
+        desktopCore.state().phase !== 'connected' ||
+        ClashClient.getInstance().getState() !== ClashClientState.Connected;
+      if (mismatched || disconnected) {
+        this.revokeProviders(true);
+      }
+    } else if (this.providerViews.length > 0 || this.providerLoaded) {
+      this.revokeProviders(true);
+    }
+  }
+
+  private clearProviderPublication(clearError: boolean): void {
+    this.providerViews = [];
+    this.providerRuntimeIdentity = null;
+    this.providerProfileKey = '';
+    this.providerLoaded = false;
+    this.providerUpdatedAt = 0;
+    if (clearError) this.providerError = '';
+  }
+
+  /** 撤销列表、身份绑定与在途更新权限，使旧请求及旧行对象全部失效。 */
+  private revokeProviders(clearError: boolean): void {
+    this.providerEpoch++;
+    this.providerUpdateSeq++;
+    this.providerReloadRequested = false;
+    this.updatingProvider = '';
+    this.providerLoading = false;
+    this.clearProviderPublication(clearError);
   }
 
   private refreshBusy(): boolean {
@@ -272,14 +424,61 @@ export struct ProxyPage {
   // ===== 真实数据加载 =====
 
   private async refreshGroups(): Promise<void> {
-    if (!this.active || this.refreshingGroups || this.updatingProvider.length > 0) return;
+    if (!this.active || this.disposed || this.updatingProvider.length > 0) return;
+    this.scheduleGroupsRefresh();
+    if (this.groupsTask !== null) await this.groupsTask;
+  }
+
+  /** 合并并发刷新请求；进行中的刷新结束后至少再执行一次最新请求。 */
+  private scheduleGroupsRefresh(): void {
+    if (this.disposed || !this.active) return;
+    this.groupsReloadQueued = true;
+    this.pumpGroupsRefresh();
+  }
+
+  private pumpGroupsRefresh(): void {
+    if (this.disposed || !this.active || !this.groupsReloadQueued) return;
+    if (this.groupsTask !== null || this.updatingProvider.length > 0) return;
+    this.groupsTask = this.runGroupsRefreshes();
+  }
+
+  private async runGroupsRefreshes(): Promise<void> {
+    try {
+      while (this.groupsReloadQueued) {
+        if (this.disposed || !this.active || this.updatingProvider.length > 0) break;
+        this.groupsReloadQueued = false;
+        this.profileRefreshDirty = false;
+        this.refreshingGroups = true;
+        await this.refreshGroupsOnce();
+        if (this.disposed || !this.active) break;
+        if (!this.groupsReloadQueued) {
+          this.refreshingGroups = false;
+          this.viewReady = true;
+          this.syncViewState();
+          if (this.vm.hasProfile && this.vm.error.length === 0 && this.refreshError.length === 0) {
+            void this.loadProviders();
+          }
+        }
+      }
+    } finally {
+      this.refreshingGroups = false;
+      this.groupsTask = null;
+      if (!this.disposed && this.active && (this.groupsReloadQueued || this.profileRefreshDirty)) {
+        this.groupsReloadQueued = true;
+        this.pumpGroupsRefresh();
+      }
+    }
+  }
+
+  private async refreshGroupsOnce(): Promise<void> {
     const epoch: number = ++this.refreshEpoch;
-    this.refreshingGroups = true;
+    const generation: number = this.profileGeneration;
     this.refreshError = '';
     try {
       await this.vm.refresh(this.context, false, true);
-      if (epoch !== this.refreshEpoch || !this.active) return;
+      if (this.disposed || !this.active || epoch !== this.refreshEpoch || generation !== this.profileGeneration) return;
       this.refreshError = '';
+      this.syncProfileDisplayKey();
       if (this.vm.hasProfile) {
         if (this.vm.groups.length > 0 && this.vm.profileKey.length > 0 &&
           this.autoExpandedProfile !== this.vm.profileKey) {
@@ -291,61 +490,100 @@ export struct ProxyPage {
       }
       this.syncViewState();
     } catch (e) {
-      if (epoch === this.refreshEpoch) {
+      if (!this.disposed && this.active && epoch === this.refreshEpoch && generation === this.profileGeneration) {
         this.refreshError = displayError(e, this.lang);
         this.syncViewState();
-      }
-    } finally {
-      if (epoch === this.refreshEpoch) {
-        this.refreshingGroups = false;
-        this.viewReady = true;
-        this.syncViewState();
-        if (this.active && this.vm.hasProfile && !this.providerLoading) {
-          void this.loadProviders();
-        }
       }
     }
   }
 
   private resetProviders(): void {
-    this.providerEpoch++;
-    this.providerProfileKey = '';
-    this.providerViews = [];
-    this.providerLoaded = false;
-    this.providerLoading = false;
-    this.providerError = '';
-    this.providerUpdatedAt = 0;
+    this.revokeProviders(true);
   }
 
   /** 通过内核真实 RPC 重新读取外部资源列表；不把列表刷新当作订阅更新。 */
   private async loadProviders(): Promise<void> {
-    if (!this.active || !this.vm.hasProfile || this.vm.profileKey.length === 0) return;
+    if (this.disposed || !this.active || !this.vm.hasProfile || this.vm.profileKey.length === 0) return;
+    this.providerReloadRequested = true;
+    if (this.providerTask === null) {
+      this.providerTask = this.runProviderLoads();
+    }
+    await this.providerTask;
+  }
+
+  /** 同一时间只允许一个供应商读取任务；期间的新请求合并为最后一次补读。 */
+  private async runProviderLoads(): Promise<void> {
+    try {
+      while (this.providerReloadRequested) {
+        if (this.disposed || !this.active || !this.vm.hasProfile || this.vm.profileKey.length === 0) {
+          this.providerReloadRequested = false;
+          break;
+        }
+        this.providerReloadRequested = false;
+        await this.loadProvidersOnce();
+      }
+    } finally {
+      this.providerTask = null;
+      if (!this.disposed && this.active) {
+        this.providerLoading = false;
+      }
+    }
+  }
+
+  private async loadProvidersOnce(): Promise<void> {
+    if (this.disposed || !this.active || !this.vm.hasProfile || this.vm.profileKey.length === 0) return;
     const epoch: number = ++this.providerEpoch;
+    const generation: number = this.profileGeneration;
     const profileAtStart: string = this.vm.profileKey;
+    const versionAtStart: string = this.vm.profileCacheKey;
     this.providerLoading = true;
     this.providerError = '';
-    if (this.providerProfileKey !== profileAtStart) {
-      this.providerViews = [];
-      this.providerLoaded = false;
-      this.providerUpdatedAt = 0;
+    const bound: ProviderRuntimeIdentity | null = this.providerRuntimeIdentity;
+    if (bound === null || this.providerProfileKey !== profileAtStart ||
+      bound.profileId !== profileAtStart || bound.configVersion !== versionAtStart ||
+      versionAtStart.length === 0) {
+      this.clearProviderPublication(false);
     }
     const client: ClashClient = ClashClient.getInstance();
     if (client.getState() !== ClashClientState.Connected) {
-      if (epoch === this.providerEpoch) {
-        this.providerViews = [];
-        this.providerLoaded = false;
-        this.providerProfileKey = '';
-        this.providerUpdatedAt = 0;
-        this.providerLoading = false;
+      if (this.providerLoadContextCurrent(epoch, generation, profileAtStart, versionAtStart)) {
         this.providerError = L(this.lang,
           '内核 RPC 尚未连接，无法读取订阅资源。请重试刷新代理列表。',
           'The core RPC is not connected yet, so subscription resources cannot be read. Refresh the proxy list and try again.');
       }
+      this.finishProviderLoad(epoch);
       return;
     }
     try {
+      const identityRaw: string = await client.request(RpcMethod.QueryTunnelState, [], 5000);
+      if (!this.providerLoadIsCurrent(epoch, generation, profileAtStart, versionAtStart)) return;
+      const identity: ProviderRuntimeIdentity | null = parseProviderRuntimeIdentity(identityRaw);
+      if (identity === null) {
+        this.failProviderLoad(epoch, L(this.lang,
+          '无法确认内核当前配置身份，已暂不显示资源列表。请刷新代理列表后重试。',
+          'The core configuration identity could not be confirmed, so providers are hidden. Refresh the proxy list and try again.'));
+        return;
+      }
+      if (identity.profileId !== profileAtStart || identity.configVersion !== versionAtStart) {
+        this.failProviderLoad(epoch, L(this.lang,
+          '内核当前配置身份与页面不一致，已暂不显示资源列表。请刷新代理列表后重试。',
+          'The core configuration identity does not match this page, so providers are hidden. Refresh the proxy list and try again.'));
+        return;
+      }
+      if (!sameProviderRuntimeIdentity(this.providerRuntimeIdentity, identity)) {
+        this.clearProviderPublication(false);
+      }
       const raw: string = await client.request(RpcMethod.QueryProviders, [], 8000);
-      if (epoch !== this.providerEpoch || !this.active || this.vm.profileKey !== profileAtStart) return;
+      if (!this.providerLoadIsCurrent(epoch, generation, profileAtStart, versionAtStart)) return;
+      const verifyRaw: string = await client.request(RpcMethod.QueryTunnelState, [], 5000);
+      if (!this.providerLoadIsCurrent(epoch, generation, profileAtStart, versionAtStart)) return;
+      const verified: ProviderRuntimeIdentity | null = parseProviderRuntimeIdentity(verifyRaw);
+      if (!sameProviderRuntimeIdentity(identity, verified)) {
+        this.failProviderLoad(epoch, L(this.lang,
+          '读取期间内核配置或运行身份已变化，已丢弃本次资源列表。请刷新代理列表后重试。',
+          'The core configuration or runtime identity changed while reading providers, so the result was discarded. Refresh the proxy list and try again.'));
+        return;
+      }
       const trimmed: string = raw.trim();
       let parsed: ProviderDto[] = [];
       if (trimmed.length > 0 && trimmed !== 'null') {
@@ -361,22 +599,54 @@ export struct ProxyPage {
         const view: ProviderView | null = this.toProviderView(item);
         if (view !== null) next.push(view);
       }
-      this.providerViews = next;
-      this.providerLoaded = true;
+      const publicationToken: number = ++this.providerPublicationToken;
+      for (let i = 0; i < next.length; i++) {
+        next[i].publicationToken = publicationToken;
+      }
+      // 先发布身份绑定与加载状态，最后才让列表上屏；任何可见行都对应这份已验证身份。
+      this.providerRuntimeIdentity = identity;
       this.providerProfileKey = profileAtStart;
+      this.providerLoaded = true;
       this.providerUpdatedAt = Date.now();
+      this.providerError = '';
+      this.providerViews = next;
     } catch (e) {
-      if (epoch === this.providerEpoch) {
-        this.providerViews = [];
-        this.providerLoaded = false;
-        this.providerProfileKey = '';
-        this.providerUpdatedAt = 0;
+      if (!this.disposed && this.active && epoch === this.providerEpoch &&
+        generation === this.profileGeneration && this.vm.hasProfile &&
+        this.vm.profileKey === profileAtStart && this.vm.profileCacheKey === versionAtStart) {
+        this.clearProviderPublication(false);
         this.providerError = displayError(e, this.lang);
       }
     } finally {
-      if (epoch === this.providerEpoch) {
-        this.providerLoading = false;
-      }
+      this.finishProviderLoad(epoch);
+    }
+  }
+
+  /** 校验读取仍属于页面、配置代次、当前配置正文版本与已连接内核。 */
+  private providerLoadIsCurrent(epoch: number, generation: number,
+    profileId: string, configVersion: string): boolean {
+    if (!this.providerLoadContextCurrent(epoch, generation, profileId, configVersion)) return false;
+    if (this.corePhase !== 'connected' || desktopCore.state().phase !== 'connected') return false;
+    return ClashClient.getInstance().getState() === ClashClientState.Connected;
+  }
+
+  private providerLoadContextCurrent(epoch: number, generation: number,
+    profileId: string, configVersion: string): boolean {
+    return !this.disposed && this.active && epoch === this.providerEpoch &&
+      generation === this.profileGeneration && this.vm.hasProfile &&
+      this.vm.profileKey === profileId && this.vm.profileCacheKey === configVersion;
+  }
+
+  private finishProviderLoad(epoch: number): void {
+    if (epoch === this.providerEpoch && !this.disposed) {
+      this.providerLoading = false;
+    }
+  }
+
+  private failProviderLoad(epoch: number, message: string): void {
+    if (epoch === this.providerEpoch && !this.disposed) {
+      this.clearProviderPublication(false);
+      this.providerError = message;
     }
   }
 
@@ -417,7 +687,8 @@ export struct ProxyPage {
       vehicle: vehicle,
       nodeCountText: nodeCountText,
       updatedText: updatedText,
-      trafficText: trafficText
+      trafficText: trafficText,
+      publicationToken: 0
     };
     return view;
   }
@@ -449,8 +720,38 @@ export struct ProxyPage {
   }
 
   private canUpdateProvider(provider: ProviderView): boolean {
-    return this.providerCanUpdate(provider) && !this.providerLoading && this.updatingProvider.length === 0 &&
-      this.canOperate();
+    const identity: ProviderRuntimeIdentity | null = this.providerRuntimeIdentity;
+    if (!this.providerCanUpdate(provider)) return false;
+    if (this.providerLoading || this.updatingProvider.length > 0 || !this.canOperate()) return false;
+    if (!this.providerLoaded || identity === null) return false;
+    if (provider.publicationToken <= 0 || provider.publicationToken !== this.providerPublicationToken) return false;
+    if (this.providerProfileKey !== this.vm.profileKey || identity.profileId !== this.vm.profileKey ||
+      identity.configVersion !== this.vm.profileCacheKey) return false;
+    if (this.corePhase !== 'connected' || desktopCore.state().phase !== 'connected') return false;
+    return ClashClient.getInstance().getState() === ClashClientState.Connected;
+  }
+
+  /** 更新仅对当前配置代次、当前已发布列表和同一份完整内核身份有效。 */
+  private providerUpdateContextCurrent(updateSeq: number, generation: number,
+    profileId: string, configVersion: string, publicationToken: number,
+    identity: ProviderRuntimeIdentity): boolean {
+    if (this.disposed || !this.active || updateSeq !== this.providerUpdateSeq ||
+      generation !== this.profileGeneration) return false;
+    if (!this.vm.hasProfile || this.vm.profileKey !== profileId ||
+      this.vm.profileCacheKey !== configVersion) return false;
+    if (!this.providerLoaded || this.providerProfileKey !== profileId ||
+      this.providerRuntimeIdentity === null ||
+      !sameProviderRuntimeIdentity(identity, this.providerRuntimeIdentity)) return false;
+    if (this.providerPublicationToken !== publicationToken) return false;
+    if (this.corePhase !== 'connected' || desktopCore.state().phase !== 'connected') return false;
+    return ClashClient.getInstance().getState() === ClashClientState.Connected;
+  }
+
+  private providerUpdateStillCurrent(updateSeq: number, generation: number,
+    profileId: string, configVersion: string): boolean {
+    return !this.disposed && this.active && updateSeq === this.providerUpdateSeq &&
+      generation === this.profileGeneration && this.vm.hasProfile &&
+      this.vm.profileKey === profileId && this.vm.profileCacheKey === configVersion;
   }
 
   private providerUpdateHint(provider: ProviderView): string {
@@ -480,13 +781,57 @@ export struct ProxyPage {
   private async updateProviderResource(provider: ProviderView): Promise<void> {
     if (!this.canUpdateProvider(provider)) return;
     const providerName: string = provider.name;
+    const identity: ProviderRuntimeIdentity | null = this.providerRuntimeIdentity;
+    const publicationToken: number = this.providerPublicationToken;
+    if (identity === null || provider.publicationToken !== publicationToken) return;
+    const updateSeq: number = ++this.providerUpdateSeq;
+    const generation: number = this.profileGeneration;
+    const profileAtStart: string = this.vm.profileKey;
+    const versionAtStart: string = this.vm.profileCacheKey;
+    const client: ClashClient = ClashClient.getInstance();
     this.actionNotice = '';
     this.actionError = '';
     this.updatingProvider = providerName;
     try {
+      if (!this.providerUpdateContextCurrent(updateSeq, generation, profileAtStart, versionAtStart,
+        publicationToken, identity)) return;
+      let preRaw: string = '';
+      try {
+        preRaw = await client.request(RpcMethod.QueryTunnelState, [], 5000);
+      } catch (_) {
+        preRaw = '';
+      }
+      if (!this.providerUpdateContextCurrent(updateSeq, generation, profileAtStart, versionAtStart,
+        publicationToken, identity)) return;
+      const preIdentity: ProviderRuntimeIdentity | null = parseProviderRuntimeIdentity(preRaw);
+      if (!sameProviderRuntimeIdentity(identity, preIdentity)) {
+        this.revokeProviders(true);
+        this.actionError = L(this.lang,
+          '更新前校验失败：内核配置或运行身份已变化，已撤销资源列表。请刷新后重试。',
+          'Pre-update check failed: the core configuration or runtime identity changed, so providers were hidden. Refresh and try again.');
+        return;
+      }
       const groupsRefreshed: boolean = await this.vm.updateProvider(providerName);
-      if (this.disposed) return;
+      if (!this.providerUpdateContextCurrent(updateSeq, generation, profileAtStart, versionAtStart,
+        publicationToken, identity)) return;
+      let postRaw: string = '';
+      try {
+        postRaw = await client.request(RpcMethod.QueryTunnelState, [], 5000);
+      } catch (_) {
+        postRaw = '';
+      }
+      if (!this.providerUpdateContextCurrent(updateSeq, generation, profileAtStart, versionAtStart,
+        publicationToken, identity)) return;
+      const postIdentity: ProviderRuntimeIdentity | null = parseProviderRuntimeIdentity(postRaw);
+      if (!sameProviderRuntimeIdentity(identity, postIdentity)) {
+        this.revokeProviders(true);
+        this.actionError = L(this.lang,
+          '更新后校验失败：内核配置或运行身份已变化，已撤销资源列表。请刷新后重试。',
+          'Post-update check failed: the core configuration or runtime identity changed, so providers were hidden. Refresh and try again.');
+        return;
+      }
       this.syncViewState();
+      if (!this.providerUpdateStillCurrent(updateSeq, generation, profileAtStart, versionAtStart)) return;
       if (!this.active) {
         this.actionNotice = L(this.lang,
           '资源已更新：' + providerName + ' 已由内核确认。',
@@ -494,7 +839,15 @@ export struct ProxyPage {
         return;
       }
       await this.loadProviders();
-      if (this.disposed) return;
+      if (!this.providerUpdateStillCurrent(updateSeq, generation, profileAtStart, versionAtStart)) return;
+      if (this.providerRuntimeIdentity !== null &&
+        !sameProviderRuntimeIdentity(identity, this.providerRuntimeIdentity)) {
+        this.revokeProviders(true);
+        this.actionError = L(this.lang,
+          '更新回读期间内核配置或运行身份已变化，已撤销资源列表。请刷新后重试。',
+          'The core configuration or runtime identity changed while rereading providers after the update, so providers were hidden. Refresh and try again.');
+        return;
+      }
       const listLoaded: boolean = this.providerError.length === 0 && this.providerLoaded;
       if (groupsRefreshed && listLoaded) {
         this.actionNotice = L(this.lang,
@@ -521,15 +874,20 @@ export struct ProxyPage {
         this.actionError = warning;
       }
     } catch (e) {
-      if (!this.disposed) {
+      if (!this.disposed && this.active && generation === this.profileGeneration &&
+        updateSeq === this.providerUpdateSeq) {
         this.actionError = L(this.lang, '更新资源失败：', 'Could not update resource: ') + displayError(e, this.lang);
+        if (this.actionError.indexOf('CONFIG_IDENTITY_MISMATCH') >= 0) {
+          this.revokeProviders(true);
+        }
         this.syncViewState();
       }
     } finally {
-      if (!this.disposed && this.updatingProvider === providerName) {
+      if (!this.disposed && updateSeq === this.providerUpdateSeq && this.updatingProvider === providerName) {
         this.updatingProvider = '';
         this.syncViewState();
       }
+      if (!this.disposed && updateSeq === this.providerUpdateSeq) this.pumpGroupsRefresh();
     }
   }
 
@@ -785,21 +1143,27 @@ export struct ProxyPage {
     this.actionError = '';
     this.pendingSelectGroup = groupName;
     this.pendingSelectNode = nodeName;
+    const generation: number = this.profileGeneration;
     try {
-      await this.vm.selectProxy(groupName, nodeName);
+      if (!(await this.vm.selectProxy(groupName, nodeName))) return;
+      if (this.disposed || !this.active || generation !== this.profileGeneration) return;
       this.syncViewState();
       this.actionNotice = groupName === 'GLOBAL' && this.vm.mode !== 'global'
         ? L(this.lang, '已选全局出口 ' + nodeName + '，点“全局”生效。', 'Selected ' + nodeName + '. Select Global to use this exit.')
         : L(this.lang, '已切换：' + groupName + ' → ' + nodeName, 'Switched: ' + groupName + ' → ' + nodeName);
     } catch (e) {
-      this.actionError = L(this.lang, '切换节点失败：', 'Could not switch node: ') + displayError(e, this.lang);
-      this.syncViewState();
-    } finally {
-      if (this.pendingSelectGroup === groupName && this.pendingSelectNode === nodeName) {
-        this.pendingSelectGroup = '';
-        this.pendingSelectNode = '';
+      if (!this.disposed && this.active && generation === this.profileGeneration) {
+        this.actionError = L(this.lang, '切换节点失败：', 'Could not switch node: ') + displayError(e, this.lang);
+        this.syncViewState();
       }
-      this.syncViewState();
+    } finally {
+      if (!this.disposed && generation === this.profileGeneration) {
+        if (this.pendingSelectGroup === groupName && this.pendingSelectNode === nodeName) {
+          this.pendingSelectGroup = '';
+          this.pendingSelectNode = '';
+        }
+        this.syncViewState();
+      }
     }
   }
 
@@ -818,9 +1182,11 @@ export struct ProxyPage {
     this.pendingTestNode = nodeName;
     const epoch = this.refreshEpoch;
     const profile = this.vm.profileKey;
+    const generation: number = this.profileGeneration;
     try {
       const delay: number = await this.vm.testDelay(nodeName, groupName);
-      if (!this.active || epoch !== this.refreshEpoch || profile !== this.vm.profileKey || this.isCoreBusy()) return;
+      if (this.disposed || !this.active || epoch !== this.refreshEpoch || profile !== this.vm.profileKey ||
+        generation !== this.profileGeneration || this.isCoreBusy()) return;
       this.syncViewState();
       if (delay > 0) {
         this.actionNotice = L(this.lang,
@@ -832,11 +1198,15 @@ export struct ProxyPage {
           delay === -1 ? nodeName + ' timed out.' : nodeName + ' probe request failed.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '节点测速失败：', 'Node test failed: ') + displayError(e, this.lang);
-      this.syncViewState();
+      if (!this.disposed && this.active && generation === this.profileGeneration) {
+        this.actionError = L(this.lang, '节点测速失败：', 'Node test failed: ') + displayError(e, this.lang);
+        this.syncViewState();
+      }
     } finally {
-      if (this.pendingTestNode === nodeName) this.pendingTestNode = '';
-      this.syncViewState();
+      if (!this.disposed && generation === this.profileGeneration) {
+        if (this.pendingTestNode === nodeName) this.pendingTestNode = '';
+        this.syncViewState();
+      }
     }
   }
 
@@ -853,9 +1223,10 @@ export struct ProxyPage {
     this.actionNotice = '';
     this.actionError = '';
     this.pendingGroupName = groupName;
+    const generation: number = this.profileGeneration;
     try {
       const results = await this.vm.testGroup(target);
-      if (!this.active || this.disposed) return;
+      if (!this.active || this.disposed || generation !== this.profileGeneration) return;
       this.syncViewState();
       let okCount: number = 0;
       let failedCount: number = 0;
@@ -895,11 +1266,15 @@ export struct ProxyPage {
           ' ' + unfinishedCount.toString() + ' other nodes remain unconfirmed.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '整组测速失败：', 'Group test failed: ') + displayError(e, this.lang);
-      this.syncViewState();
+      if (!this.disposed && this.active && generation === this.profileGeneration) {
+        this.actionError = L(this.lang, '整组测速失败：', 'Group test failed: ') + displayError(e, this.lang);
+        this.syncViewState();
+      }
     } finally {
-      if (this.pendingGroupName === groupName) this.pendingGroupName = '';
-      this.syncViewState();
+      if (!this.disposed && generation === this.profileGeneration) {
+        if (this.pendingGroupName === groupName) this.pendingGroupName = '';
+        this.syncViewState();
+      }
     }
   }
 
@@ -955,11 +1330,15 @@ export struct ProxyPage {
 
   private async applyMode(target: string): Promise<void> {
     if (!this.canSwitchMode(target)) return;
+    // 模式切换会重新加载配置并轮换内核运行身份；旧列表与更新权限立即失效。
+    this.revokeProviders(true);
     this.actionNotice = '';
     this.actionError = '';
     this.modePending = target;
+    const generation: number = this.profileGeneration;
     try {
-      await this.vm.setMode(target);
+      if (!(await this.vm.setMode(target))) return;
+      if (this.disposed || !this.active || generation !== this.profileGeneration) return;
       this.syncViewState();
       if (this.vm.mode === target) {
         this.actionNotice = L(this.lang,
@@ -971,11 +1350,15 @@ export struct ProxyPage {
           'The core has not confirmed the mode change; the active mode is unchanged.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '模式切换失败：', 'Mode switch failed: ') + displayError(e, this.lang);
-      this.syncViewState();
+      if (!this.disposed && this.active && generation === this.profileGeneration) {
+        this.actionError = L(this.lang, '模式切换失败：', 'Mode switch failed: ') + displayError(e, this.lang);
+        this.syncViewState();
+      }
     } finally {
-      if (this.modePending === target) this.modePending = '';
-      this.syncViewState();
+      if (!this.disposed && generation === this.profileGeneration) {
+        if (this.modePending === target) this.modePending = '';
+        this.syncViewState();
+      }
     }
   }
 
@@ -1669,7 +2052,8 @@ export struct ProxyPage {
         Column({ space: 7 }) {
           ForEach(this.providerViews, (provider: ProviderView) => {
             this.providerRow(provider)
-          }, (provider: ProviderView) => provider.name + KEY_SEPARATOR + provider.kind + KEY_SEPARATOR + provider.vehicle)
+          }, (provider: ProviderView) => provider.name + KEY_SEPARATOR + provider.kind + KEY_SEPARATOR +
+            provider.vehicle + KEY_SEPARATOR + provider.publicationToken.toString())
         }.width('100%')
       }
 

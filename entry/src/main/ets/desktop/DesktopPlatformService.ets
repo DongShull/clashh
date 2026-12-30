@@ -79,7 +79,7 @@ const NO_TEXT: PlatformText = new PlatformText('', '');
 function describeError(action: PlatformText, error: Object): PlatformText {
   const code = errorCodeOf(error);
   if (code === 1010710003) return action.plus(new PlatformText('失败：系统调用过于频繁，请稍后重试', ' failed: too many system calls; try again shortly.'));
-  if (code === 1010710004) return action.plus(new PlatformText('失败：当前无前台窗口，请先显示 ClashH 主窗口后重试', ' failed: no window is in the foreground. Show the ClashH main window and retry.'));
+  if (code === 1010710004) return action.plus(new PlatformText('失败：当前无前台窗口，请先显示 ClashBorbo 主窗口后重试', ' failed: no window is in the foreground. Show the ClashBorbo main window and retry.'));
   if (code === 801) return action.plus(new PlatformText('失败：当前设备或系统不支持此能力', ' failed: this device or system does not support the feature.'));
   if (code === 16000050) return action.plus(new PlatformText('失败：系统内部错误，请稍后重试', ' failed: internal system error; try again later.'));
   const message = (error as BusinessError).message;
@@ -407,7 +407,7 @@ class DesktopPlatformServiceImpl {
 
   private buildStatusBarMenu(): Array<statusBarManager.StatusBarGroupMenu> {
     const menuItem: statusBarManager.StatusBarMenuItem = {
-      title: this.language === 'en' ? 'Show ClashH' : '显示 ClashH',
+      title: this.language === 'en' ? 'Show ClashBorbo' : '显示 ClashBorbo',
       menuAction: { abilityName: 'EntryAbility', moduleName: 'entry' }
     };
     const group: statusBarManager.StatusBarGroupMenu = [menuItem];
@@ -420,9 +420,9 @@ class DesktopPlatformServiceImpl {
     if (white === null || black === null) throw new Error('STATUS_BAR_ICON_NOT_READY');
     return {
       icons: { white: white, black: black },
-      quickOperation: { title: 'ClashH', height: 300, abilityName: 'ClashStatusBarAbility', moduleName: 'entry', loadingStatus: false },
+      quickOperation: { title: 'ClashBorbo', height: 300, abilityName: 'ClashStatusBarAbility', moduleName: 'entry', loadingStatus: false },
       statusBarGroupMenu: this.buildStatusBarMenu(),
-      hoverTips: 'ClashH · Ctrl+Shift+H'
+      hoverTips: 'ClashBorbo · Ctrl+Shift+H'
     };
   }
 
@@ -476,7 +476,7 @@ class DesktopPlatformServiceImpl {
       else { throw new Error('STATUS_BAR_CAPABILITY_UNAVAILABLE'); }
       this.statusBarRegistered = true;
       this.statusBarState = 'available';
-      this.statusBarMessage = new PlatformText('状态栏图标已注册：左键打开快捷面板，右键可显示 ClashH', 'The status bar icon is registered. Left-click opens the quick panel; right-click can show ClashH.');
+      this.statusBarMessage = new PlatformText('状态栏图标已注册：左键打开快捷面板，右键可显示 ClashBorbo', 'The status bar icon is registered. Left-click opens the quick panel; right-click can show ClashH.');
       if (explicit) {
         const saved: boolean = await this.saveChoice(STATUS_BAR_REQUESTED_KEY, true);
         this.flagsLoaded = this.flagsLoaded || saved;
@@ -798,7 +798,7 @@ class DesktopPlatformServiceImpl {
       const enabled = await autoStartupManager.getAutoStartupStatusForSelf();
       if (!valid() || taskId !== this.autoStartupTaskId) return;
       this.autoStartupEnabled = enabled; this.autoStartupQueried = true; this.autoStartupState = 'available';
-      this.autoStartupMessage = enabled ? new PlatformText('系统记录：ClashH 已开启开机自启', 'System record: ClashH is set to start automatically.') : new PlatformText('系统记录：ClashH 未开启开机自启', 'System record: ClashH is not set to start automatically.');
+      this.autoStartupMessage = enabled ? new PlatformText('系统记录：ClashBorbo 已开启开机自启', 'System record: ClashBorbo is set to start automatically.') : new PlatformText('系统记录：ClashBorbo 未开启开机自启', 'System record: ClashBorbo is not set to start automatically.');
     } catch (error) {
       if (!valid() || taskId !== this.autoStartupTaskId) return;
       this.autoStartupQueried = false; this.autoStartupState = 'error';

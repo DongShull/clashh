@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/HarmonyOS-6.1%2B-2673FA" alt="HarmonyOS 6.1+">
   <img src="https://img.shields.io/badge/ArkTS-ArkUI-2673FA" alt="ArkTS / ArkUI">
   <img src="https://img.shields.io/badge/mihomo-源码构建-blue" alt="mihomo 源码构建">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-blue" alt="GPL-3.0-only"></a>
   <a href="https://github.com/LanceC417/clashh"><img src="https://img.shields.io/github/stars/LanceC417/clashh" alt="GitHub Stars"></a>
 </p>
 
@@ -29,7 +29,7 @@
 </p>
 
 > [!NOTE]
-> **鸿蒙手机、平板与电脑统一主线 v0.4.0**
+> **鸿蒙手机、平板与电脑统一主线 v0.4.1**
 >
 > 面向 HarmonyOS 7（API 26）ARM64 电脑 / 2in1，独立适配六个原生桌面模块，支持 TUN / 本地代理、配置编辑、监控、流量账本及桌面增强功能。欢迎拥有鸿蒙电脑真机的开发者参与测试。
 >
@@ -37,9 +37,11 @@
 >
 > 电脑适配已纳入 main，手机和平板保留原生界面；电脑兼容性仍持续收集真机反馈。历史桌面预览：[v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1)。
 
-**构建提示**　当前分支已升级 Go 依赖并采用鸿蒙 Go 1.26.5 beta1。已发布的 v0.3.1 与 v0.2.1 不含本轮更新。测试最新修复请按[当前分支构建指南](docs/build.md)自行编译和签名。 最新源码变更见 [未发布更新记录](docs/release-notes/unreleased.md)。
+**构建提示**　当前统一 v0.4.1，鸿蒙 Go 1.26.5 beta1。请按[构建指南](docs/build.md)自行编译和签名。完整变更见 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
 
 ## 关于 ClashH
+
+应用显示名称从 v0.4.1 起为 **ClashBorbo**；开源仓库仍为 ClashH，内核仍为 mihomo，包名和历史兼容性不变。
 
 ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，基于 **mihomo 内核**，旨在让鸿蒙设备上的网络代理更加简单、易用，同时保留进阶用户所需的配置灵活性。
 
@@ -137,7 +139,7 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 - **电脑端增强**：在系统能力及授权允许时注册状态栏、快捷键（Ctrl+Shift+H 显示窗口，Ctrl+Shift+1～6 切页）；显示真实注册、冲突和失败状态。开机自启只查询状态及打开系统设置，不承诺应用可直接控制。
 - **密码加密备份**：本机导出 .chbk 文件，包含配置、受支持的通用网络设置和可选桌面 MTU。输入原密码后先解密预览，再合并或替换；需断开本地代理和 VPN，恢复不自动连接。桌面独立外观偏好与流量账本不在此备份恢复范围。
 - **数据管理**：查看应用文件/缓存目录真实占用、配置数量；清理缓存、重置桌面偏好和逐项删除配置分别确认与处理，不提供一键清空全部配置，不把未知大小显示为零。
-- **关于与隐私**：版本、内核、源码和开源信息；可从设置页离线查看完整隐私政策。
+- **关于与隐私**：版本、内核、源码和开源信息；可从工具页底部离线查看完整隐私政策。
 
 ### 电脑平台能力与测试边界
 
@@ -202,7 +204,7 @@ flowchart LR
 | --- | --- |
 | 应用层 | ArkTS · ArkUI，原生 HAP |
 | 网络层 | HarmonyOS VPN 扩展、mihomo、gVisor 网络栈 |
-| 内核构建 | mihomo `Alpha` @ `f295ba6`，锁定上游提交，通过 go-ohos 与 OHOS NDK 构建 |
+| 内核构建 | mihomo `v1.19.30+8 (Alpha)` @ `f295ba6`，锁定上游提交，通过 go-ohos 与 OHOS NDK 构建 |
 | 进程通信 | LocalSocket + RPC，NAPI 连接 ArkTS 与 Go 内核 |
 | 数据存储 | 本地配置文件与应用偏好，独立流量账本 |
 | 密码学 | HarmonyOS CryptoArchitectureKit，AES-256-GCM 与 PBKDF2-SHA256 |
@@ -228,14 +230,20 @@ flowchart LR
 
 **面向原生应用的性能与测试**
 
+- 首页连接卡片集成实时上下行、最近约 30 秒双色折线、当前节点测试与 IP 检测；流量趋势由 VPN 扩展现有秒级任务采集，连接期间仅保留内存数据。
 - 代理分组采用惰性列表渲染，收起分组不生成节点行，测速更新变化项，减少大量节点带来的界面渲染开销。
 - 为订阅解析、更新回滚、文件故障、配置互斥、连接生命周期及备份恢复建立自动化回归测试，以便持续迭代和定位问题。
 
 开发者可深入阅读：[架构概览](docs/architecture/overview.md) · [RPC 协议](docs/api/protocol.md) · [数据模型](docs/api/types.md) · [内核版本与补丁](kernel/README.md)。
 
+## 系统链接导入与版本检查
+
+- 支持系统 Deep Linking：`clashborbo://import?url=<百分号编码后的订阅或分享链接>`，兼容 `clashh://install-config`、`clash://install-config`。手机与电脑都在确认后导入，不自动连接、不覆盖已有配置。
+- 在设置中可选开启每日 GitHub 正式 Release 检查，普通提交、单独 tag 和预发布不提示。客户端与内核一起发布，不单独更换内核。
+
 ## 安装与使用
 
-[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
+[官网](https://clashh.yopu.dev/) · [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.1 的未签名构建产物；旧版本作为历史记录保留。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -293,7 +301,7 @@ python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板版本为 `v0.3.1 (1000014)`，桌面开发者预览为 `v0.2.1 (1000013)`，独立标签与 Release。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.1 更新说明](docs/release-notes/v0.3.1.md)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机、平板、电脑统一为 `v0.4.1 (1000016)`；v0.4.0 是统一源码基线。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
 
 ## 参与项目
 
@@ -326,6 +334,6 @@ ClashH 采用 **GPL-3.0-only** 开源许可。感谢 [mihomo](https://github.com
 
 ## 隐私政策
 
-首启显示完整本地隐私政策，明确同意当前版本后才进入业务页面；不同意不进入、不删除已有数据。设置/关于可再次离线阅读。官网政策源文件见 [隐私政策](website/public/privacy.html)。
+首启显示完整本地隐私政策，明确同意当前版本后才进入业务页面；不同意不进入、不删除已有数据。工具页可再次离线阅读。官网政策源文件见 [隐私政策](website/public/privacy.html)。
 
 隐私政策以官网 HTML 为文案来源；涉及处理方式变化时同时同步各语言本地资源、递增 FirstLaunchPrivacy 中的政策版本，并运行 `python3 scripts/check-privacy-policy.py` 和 `node --test scripts/privacy-policy.test.mjs`。

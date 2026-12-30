@@ -24,7 +24,7 @@ function fixture(request, count=96, offline=false) {
     strip(read('viewmodel/ProxyViewModel.ets'))+';return {ProxyViewModel,DelayTestBook};')(
     {getInstance:()=>client},methods,{t:(key)=>key},type=>type==='Selector',
     ()=>{users++},()=>{users--},async()=>1,()=>{},
-    class {async list(){return {current:'fixture-profile'}}},async()=>{restarts++;return client});
+    class {async list(){return {current:'fixture-profile'}} async profileContentVersion(){return 'fixture'}},async()=>{restarts++;return client});
   const vm=new ProxyViewModel();
   vm.proxies=proxies;
   vm.groups=[group];
@@ -304,3 +304,5 @@ test('desktop group summary consumes exact current run tokens, not stale history
   f.vm.cancelDelayTests();
   assert.equal(f.vm.testing.size,0);
 });
+
+test('same-profile empty runtime reply keeps last successful group snapshot',async()=>{ const f=fixture(async()=>'{"delay":1}'); const old=f.vm.groups; const client={ request:async()=>JSON.stringify({proxies:{},profileCacheKey:'fixture'}) }; await assert.rejects(f.vm.queryGroups(f.vm.refreshEpoch,client),/proxy_group_snapshot_invalid/); assert.equal(f.vm.groups,old); assert.equal(f.vm.proxies.GLOBAL.name,'GLOBAL'); });

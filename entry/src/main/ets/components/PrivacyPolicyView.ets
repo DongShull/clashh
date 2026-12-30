@@ -11,8 +11,6 @@ export struct PrivacyPolicyView {
   @Prop localeOverride: string = '';
   @State policyLanguage: string = 'en';
   @State policyBody: string = '';
-  @StorageLink('safeTop') safeTop: number = 0;
-  @StorageLink('safeBottom') safeBottom: number = 0;
   @State saving: boolean = false;
   @State declined: boolean = false;
   @State failed: boolean = false;
@@ -86,44 +84,49 @@ export struct PrivacyPolicyView {
           Text($r('app.string.privacy_prompt')).fontSize(14).fontColor($r('app.color.privacy_secondary'))
             .textAlign(TextAlign.Center)
         }
-      }.width('100%').padding({ left: 18, right: 18, top: 10 })
+      }.width('100%').padding({ left: 20, right: 20, top: 16 })
 
       Row({ space: 8 }) {
-        Button('简体中文').type(ButtonType.Normal).height(32)
+        Button('简体中文').type(ButtonType.Capsule).height(36)
           .backgroundColor(this.policyLanguage === 'zh' ? $r('app.color.privacy_action') : $r('app.color.privacy_outline'))
           .fontColor(this.policyLanguage === 'zh' ? $r('app.color.privacy_on_action') : $r('app.color.privacy_text'))
           .onClick(() => { this.selectLanguage('zh'); })
-        Button('English').type(ButtonType.Normal).height(32)
+        Button('English').type(ButtonType.Capsule).height(36)
           .backgroundColor(this.policyLanguage === 'en' ? $r('app.color.privacy_action') : $r('app.color.privacy_outline'))
           .fontColor(this.policyLanguage === 'en' ? $r('app.color.privacy_on_action') : $r('app.color.privacy_text'))
           .onClick(() => { this.selectLanguage('en'); })
       }.width('100%').justifyContent(FlexAlign.Center)
-      Scroll() {
-        Column() {
+      // 一张完整阅读卡片：只让正文滚动，操作始终留在系统安全区内。
+      Column({ space: 0 }) {
+        Scroll() {
           Text(this.policyBody.length > 0 ? this.policyBody : $r('app.string.privacy_policy_body'))
-            .fontSize(14).lineHeight(24).fontColor($r('app.color.privacy_text')).width('100%')
-        }.width('100%').padding(18).backgroundColor($r('app.color.privacy_panel')).borderRadius(18)
-      }.width('100%').layoutWeight(1).padding({ left: 18, right: 18 })
-        .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
-      if (this.consent) {
-        if (this.declined || this.failed) {
-          Text(this.failed ? $r('app.string.privacy_retry') : $r('app.string.privacy_declined'))
-            .fontSize(13).fontColor($r('app.color.privacy_secondary')).textAlign(TextAlign.Center)
-            .padding({ left: 18, right: 18 })
+            .fontSize(14).lineHeight(24).fontColor($r('app.color.privacy_text')).width('100%').padding(20)
+        }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 })
+          .align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
+        if (this.consent) {
+          Divider().color($r('sys.color.comp_divider')).margin({ left: 20, right: 20 })
+          if (this.declined || this.failed) {
+            Text(this.failed ? $r('app.string.privacy_retry') : $r('app.string.privacy_declined'))
+              .fontSize(13).fontColor($r('app.color.privacy_secondary')).textAlign(TextAlign.Center)
+              .padding({ left: 20, right: 20, top: 10 })
+          }
+          Row({ space: 12 }) {
+            Button($r('app.string.privacy_decline'), { type: ButtonType.Capsule }).height(44).layoutWeight(1)
+              .fontColor($r('sys.color.font_primary')).backgroundColor($r('app.color.button_container_background'))
+              .enabled(!this.saving).onClick(() => { this.declined = true; this.failed = false; })
+            Button(this.saving ? $r('app.string.privacy_saving') : $r('app.string.privacy_agree'),
+              { type: ButtonType.Capsule })
+              .height(44).layoutWeight(1).fontColor($r('app.color.privacy_on_action'))
+              .backgroundColor($r('app.color.brand')).enabled(!this.saving)
+              .onClick(() => { void this.agree(); })
+          }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 16 })
         }
-        Row({ space: 12 }) {
-          Button($r('app.string.privacy_decline')).height(46).layoutWeight(1)
-            .fontColor($r('app.color.privacy_text')).backgroundColor($r('app.color.privacy_outline'))
-            .enabled(!this.saving).onClick(() => { this.declined = true; this.failed = false; })
-          Button(this.saving ? $r('app.string.privacy_saving') : $r('app.string.privacy_agree'))
-            .height(46).layoutWeight(1).fontColor($r('app.color.privacy_on_action'))
-            .backgroundColor($r('app.color.privacy_action')).enabled(!this.saving)
-            .onClick(() => { void this.agree(); })
-        }.width('100%').padding({ left: 18, right: 18, bottom: 10 })
-      }
+      }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 })
+        .backgroundColor($r('app.color.privacy_panel')).borderRadius(18).clip(true)
+
     }
     .width('100%').height('100%').constraintSize({ maxWidth: 760 })
-    .padding({ top: this.safeTop, bottom: this.safeBottom + (this.consent ? 0 : 12) })
+    .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.privacy_bg'))
   }
 }

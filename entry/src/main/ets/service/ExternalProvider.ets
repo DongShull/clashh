@@ -15,6 +15,8 @@ export interface ProxyProviderInfo {
   nodeCount: number;
   updatedAt: number;
   subscriptionInfo: ProviderSubscriptionInfo | null;
+  /** 列表发布代次；由 ProxyProvidersSection 在每次发布列表时写入，解析阶段保持未设置。 */
+  publicationToken?: number;
 }
 
 interface RawSubscriptionInfo {
@@ -141,6 +143,8 @@ export function formatProviderExpireDate(expireSec: number): string {
 
 export function providerRowKey(item: ProxyProviderInfo): string {
   const sub = item.subscriptionInfo;
+  const token = typeof item.publicationToken === 'number' && Number.isFinite(item.publicationToken) ?
+    item.publicationToken : 0;
   return JSON.stringify([
     item.name,
     item.vehicleType,
@@ -149,7 +153,8 @@ export function providerRowKey(item: ProxyProviderInfo): string {
     sub?.upload ?? 0,
     sub?.download ?? 0,
     sub?.total ?? 0,
-    sub?.expire ?? 0
+    sub?.expire ?? 0,
+    token
   ]);
 }
 
@@ -171,24 +176,84 @@ export interface ProviderUpdateResult {
   errorMessage: string;
 }
 
+/** 当前活动内核的运行态身份；缺少 token/版本时绝不允许发起受保护的变更。 */
+export interface ProviderRuntimeIdentity {
+  profileId: string;
+  configVersion: string;
+  configRevision: number;
+  runtimeToken: string;
+}
+
+export function parseProviderRuntimeIdentity(raw: string): ProviderRuntimeIdentity | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, Object> | null;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const profileId = typeof parsed['profileId'] === 'string' ? parsed['profileId'] as string : '';
+    const configVersion = typeof parsed['configVersion'] === 'string' ? parsed['configVersion'] as string : '';
+    const runtimeToken = typeof parsed['runtimeToken'] === 'string' ? parsed['runtimeToken'] as string : '';
+    const revisionRaw = parsed['configRevision'];
+    const configRevision = typeof revisionRaw === 'number' && Number.isSafeInteger(revisionRaw) &&
+      revisionRaw >= 0 ? revisionRaw : -1;
+    if (profileId.length === 0 || configVersion.length === 0 || runtimeToken.length === 0 ||
+      configRevision < 0) return null;
+    return { profileId, configVersion, configRevision, runtimeToken };
+  } catch (_) {
+    return null;
+  }
+}
+
+export function sameProviderRuntimeIdentity(left: ProviderRuntimeIdentity | null,
+  right: ProviderRuntimeIdentity | null): boolean {
+  if (left === null || right === null) return false;
+  return left.profileId === right.profileId && left.configVersion === right.configVersion &&
+    left.configRevision === right.configRevision && left.runtimeToken === right.runtimeToken;
+}
+
+export async function queryProviderRuntimeIdentity(request: ProviderRpcRequester,
+  method: number): Promise<ProviderRuntimeIdentity | null> {
+  try {
+    return parseProviderRuntimeIdentity(await request(method, [], 5000));
+  } catch (_) {
+    return null;
+  }
+}
+
 /**
  * 校验并执行一次供应商更新，确保在配置切换、断连或组件卸载后，晚到的成功/失败响应
- * 均不会触发刷新或提示回调。
+ * 均不会触发刷新或提示回调。identity=null 表示宿主无法提供可信身份，直接拒绝变更；
+ * identity=undefined 仅供尚未迁移的旧调用方使用。
  */
 export async function runGuardedProviderUpdate(
   request: ProviderRpcRequester,
   method: number,
   providerName: string,
   isStillValid: () => boolean,
-  onUpdated: () => Promise<void>
+  onUpdated: () => Promise<void>,
+  identity?: ProviderRuntimeIdentity | null,
+  identityMethod?: number
 ): Promise<ProviderUpdateResult> {
   if (!isStillValid()) {
     return { applied: false, ok: false, errorMessage: '' };
   }
+  if (identity === null) {
+    return { applied: true, ok: false, errorMessage: 'CONFIG_IDENTITY_MISMATCH' };
+  }
   try {
-    await request(method, [providerName], 30000);
+    const params: string[] = identity === undefined ? [providerName] :
+      [providerName, JSON.stringify(identity)];
+    await request(method, params, 30000);
     if (!isStillValid()) {
       return { applied: false, ok: false, errorMessage: '' };
+    }
+    if (identity !== undefined && typeof identityMethod === 'number') {
+      const current = await queryProviderRuntimeIdentity(request, identityMethod);
+      if (!sameProviderRuntimeIdentity(identity, current)) {
+        return { applied: true, ok: false, errorMessage: 'CONFIG_IDENTITY_MISMATCH' };
+      }
+      if (!isStillValid()) {
+        return { applied: false, ok: false, errorMessage: '' };
+      }
     }
     await onUpdated();
     if (!isStillValid()) {

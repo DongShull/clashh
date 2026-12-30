@@ -113,8 +113,8 @@ export struct DesktopPlatformControls {
   private statusBarDetail(): string {
     if (this.snapshot.statusBarMessage.length > 0) return this.snapshot.statusBarMessage;
     return L(this.lang,
-      '在系统状态栏展示 ClashH 图标。左键打开快捷面板，右键菜单可回到主窗口。',
-      'Adds a ClashH icon to the system status bar. Left-click opens a quick panel; right-click can reveal the main window.');
+      '在系统状态栏展示 ClashBorbo 图标。左键打开快捷面板，右键菜单可回到主窗口。',
+      'Adds a ClashBorbo icon to the system status bar. Left-click opens a quick panel; right-click can reveal the main window.');
   }
 
   private hotkeyDetail(): string {
@@ -292,8 +292,8 @@ export struct DesktopPlatformControls {
           .fontColor(this.snapshot.autoStartupQueried && this.snapshot.autoStartupEnabled ? this.p().success : this.p().text)
       }.width('100%').padding({ top: this.scaled(8), bottom: this.scaled(8) }).alignItems(VerticalAlign.Center)
       Text(L(this.lang,
-        'ClashH 不提供在此页面打开自启的开关。如需启用，请前往系统设置中 ClashH 的应用启动／开机自启选项手动允许（入口名称以设备为准），然后返回此处重新查询。',
-        'ClashH cannot toggle auto-startup on this page. To enable it, allow ClashH in system settings under app startup or launch-at-login options (wording varies by device), then come back and query again.'))
+        'ClashBorbo 不提供在此页面打开自启的开关。如需启用，请前往系统设置中 ClashBorbo 的应用启动／开机自启选项手动允许（入口名称以设备为准），然后返回此处重新查询。',
+        'ClashBorbo cannot toggle auto-startup on this page. To enable it, allow ClashBorbo in system settings under app startup or launch-at-login options (wording varies by device), then come back and query again.'))
         .fontSize(this.fs(12)).fontColor(this.p().secondary).lineHeight(this.fs(19)).width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(L(this.lang, '查询系统记录', 'Query system status')).type(ButtonType.Normal).height(this.buttonHeight()).fontSize(this.fs(12)).fontWeight(FontWeight.Medium)

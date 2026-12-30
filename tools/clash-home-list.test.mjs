@@ -106,3 +106,20 @@ test('multiple collapsed group headers render independent testing state',()=>{
   assert.equal(f.data.getData(3).testing,false);
   assert.equal(f.data.getData(4).testing,true);
 });
+
+test('large repeated groups reuse identity lookups and produce bounded per-node row changes',()=>{
+ const f=fixture(1000);
+ // Existing harness already creates GLOBAL and Select with same logical nodes.
+ const groups=f.groups || [];
+ // The shared data-source contract can be evaluated directly with artificial repeated groups.
+ const a={name:'A',type:'Selector',all:Array.from({length:1000},(_,i)=>'n'+i),now:'n0'};
+ const b={...a,name:'B'};
+ let reads=0, changed=-1;
+ const sample=name=>{reads++;return {state:name==='n2'&&changed>0?'fresh':'unknown',value:name==='n2'?changed:-1};};
+ f.data.update([a,b],{},new Set(['A','B']),new Set(),sample,undefined,(name)=>name);
+ assert.equal(reads,1000);
+ reads=0;changed=20;
+ f.data.update([a,b],{},new Set(['A','B']),new Set(),sample,undefined,(name)=>name);
+ assert.equal(reads,1000);
+ assert.equal(f.data.totalCount(),2005);
+});

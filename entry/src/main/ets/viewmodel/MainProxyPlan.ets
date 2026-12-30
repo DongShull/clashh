@@ -16,28 +16,30 @@ export interface MainProxyPlan {
   main: string;
 }
 
+type MemberLookup = (name: string, group: string) => Proxy | undefined;
+
 // Propagate reachability backwards once. Direct-only wrappers and cycles without
 // a usable endpoint cannot become the main selector.
-function chooseMain(groups: ProxyGroup[], proxies: Record<string, Proxy>, pinned: string,
-  match: string, eligible: Set<string>): string {
+function chooseMain(groups: ProxyGroup[], pinned: string,
+  match: string, eligible: Set<string>, lookup: MemberLookup): string {
   const parents = new Map<string, Set<string>>();
   const selected = new Map<string, number>();
   const reachable = new Set<string>();
   const queue: string[] = [];
-  const names = new Set<string>(groups.map((g: ProxyGroup) => g.name));
+  const byName = new Map<string, ProxyGroup>();
+  for (const group of groups) byName.set(group.name, group);
   const special: string[] = ['Direct', 'Reject', 'RejectDrop', 'Pass', 'Compatible', 'Dns'];
   for (const g of groups) {
-    if (g.now && names.has(g.now) && g.now !== g.name) {
-      selected.set(g.now, (selected.get(g.now) ?? 0) + 1);
-    }
     for (const child of g.all) {
-      if (child === g.name || child === 'GLOBAL') continue;
-      if (names.has(child)) {
+      const member = lookup(child, g.name);
+      if (!member?.type || child === 'GLOBAL') continue;
+      if (Array.isArray(member.all)) {
+        if (child === g.name || byName.get(child)?.type !== member.type) continue;
+        if (child === g.now) selected.set(child, (selected.get(child) ?? 0) + 1);
         const refs = parents.get(child) ?? new Set<string>();
         refs.add(g.name);
         parents.set(child, refs);
-      } else if (!reachable.has(g.name) && proxies[child]?.type &&
-        !special.includes(proxies[child].type) && !['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'].includes(child)) {
+      } else if (!reachable.has(g.name) && !special.includes(member.type) && !['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'].includes(child)) {
         reachable.add(g.name);
         queue.push(g.name);
       }
@@ -85,18 +87,20 @@ export function standaloneGlobal(groups: ProxyGroup[], proxies: Record<string, P
 }
 
 export function mainProxyPlan(groups: ProxyGroup[], proxies: Record<string, Proxy>, mode: string,
-  pinned: string, match: string, pickingGlobal: boolean = false): MainProxyPlan {
+  pinned: string, match: string, pickingGlobal: boolean = false, lookup?: MemberLookup): MainProxyPlan {
   const routes = new Map<string, GroupRoute>();
   const global = mode === 'global';
   const selector = global ? undefined : standaloneGlobal(groups, proxies);
   if (mode === 'direct' && !(pickingGlobal && selector)) return { groups: [], routes, main: '' };
   const available = groups.filter((g: ProxyGroup) => g.name !== 'GLOBAL');
   const eligible = new Set<string>();
-  const main = global ? 'GLOBAL' : chooseMain(available, proxies, pinned, match, eligible);
-  const ordered: ProxyGroup[] = [];
   const byName = new Map<string, ProxyGroup>();
+  for (const g of groups) byName.set(g.name, g);
+  const memberOf: MemberLookup = lookup ?? ((name: string, _group: string): Proxy | undefined =>
+    byName.get(name) ?? proxies[name]);
+  const main = global ? 'GLOBAL' : chooseMain(available, pinned, match, eligible, memberOf);
+  const ordered: ProxyGroup[] = [];
   for (const g of groups) {
-    byName.set(g.name, g);
     if (g.name === main) ordered.push(g);
   }
   if (selector) ordered.push(selector);
@@ -117,12 +121,15 @@ export function mainProxyPlan(groups: ProxyGroup[], proxies: Record<string, Prox
         break;
       }
       const next = cursor.now ?? '';
-      if (!next) break;
-      const nested = byName.get(next);
-      if (!nested) {
-        if (proxies[next]?.type || ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'].includes(next)) exit = next;
+      if (!next || !cursor.all.includes(next)) break;
+      const member = memberOf(next, cursor.name);
+      if (!member?.type) break;
+      if (!Array.isArray(member.all)) {
+        if (!['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'].includes(member.type)) exit = next;
         break;
       }
+      const nested = byName.get(next);
+      if (!nested || nested.type !== member.type) break;
       if (global && i === 0 && !seen.has(next) && !path.has(next)) {
         path.add(next);
         ordered.push(nested);

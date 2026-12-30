@@ -37,14 +37,14 @@ test('failed pin persistence leaves confirmed state unchanged and rejects missin
 const page=read('pages/ConfigurationPage.ets');
 const toggle=method(page,'  async toggleProfilePin(','  private async profileSwipeAction(',{I18n});
 test('repeated pin taps use persisted latest state and wait for native collapse before sorting',async()=>{
- let current={uid:'a'};const actions=[];const vm={pinChanging:false,collapseProfileSwipe:async()=>actions.push('collapse'),getRepository:()=>({list:async()=>({profiles:[{...current}]}),setPinned:async(_,enabled)=>{actions.push(enabled?'pin':'unpin');current.pinnedAt=enabled?100:0}}),refresh:async()=>actions.push('refresh'),toast:assert.fail};
+ let current={uid:'a'};const actions=[];const vm={pinChanging:false,onExternalImport:()=>{},collapseProfileSwipe:async()=>actions.push('collapse'),getRepository:()=>({list:async()=>({profiles:[{...current}]}),setPinned:async(_,enabled)=>{actions.push(enabled?'pin':'unpin');current.pinnedAt=enabled?100:0}}),refresh:async()=>actions.push('refresh'),toast:assert.fail};
  await toggle.call(vm,{uid:'a'});await toggle.call(vm,{uid:'a'});
  assert.deepEqual(actions,['collapse','pin','refresh','collapse','unpin','refresh']);assert.equal(current.pinnedAt,0);
 });
 const swipe=method(page,'  private async profileSwipeAction(','  private profileSwipeOptions(',{I18n,ProfileType});
 test('left actions use existing detail/update/delete paths; local update explains incompatibility',async()=>{
  const events=[];const remote={uid:'a',type:'remote'},local={uid:'l',type:'local'};
- const vm={swipeBusy:false,profiles:[remote,local],collapseProfileSwipe:async()=>events.push('collapse'),openProfile:p=>events.push('edit:'+p.uid),updateProfile:async p=>events.push('update:'+p.uid),deleteProfile:async p=>events.push('delete:'+p.uid),toast:m=>events.push(m)};
+ const vm={swipeBusy:false,onExternalImport:()=>{},profiles:[remote,local],collapseProfileSwipe:async()=>events.push('collapse'),openProfile:p=>events.push('edit:'+p.uid),updateProfile:async p=>events.push('update:'+p.uid),deleteProfile:async p=>events.push('delete:'+p.uid),toast:m=>events.push(m)};
  await swipe.call(vm,remote,'edit');await swipe.call(vm,remote,'update');await swipe.call(vm,remote,'delete');await swipe.call(vm,local,'update');
  assert.deepEqual(events,['collapse','edit:a','collapse','update:a','collapse','delete:a','collapse','profile_repo_local_no_update']);
  assert.equal(vm.swipeBusy,false);
@@ -55,7 +55,7 @@ test('left actions use existing detail/update/delete paths; local update explain
 });
 test('delete still requires explicit confirmation and cancellation does not persist',async()=>{
  const remove=method(page,'  async deleteProfile(','  openProfile(',{I18n});let deleted=0;
- const vm={recoveringUid:'',hasRescue:()=>false,confirm:async()=>false,getRepository:()=>({delete:async()=>deleted++})};
+ const vm={recoveringUid:'',onExternalImport:()=>{},hasRescue:()=>false,confirm:async()=>false,getRepository:()=>({delete:async()=>deleted++})};
  await remove.call(vm,{uid:'a'});assert.equal(deleted,0);
 });
 test('old backups without pin remain valid; invalid pin types are rejected',()=>{
@@ -64,8 +64,8 @@ test('old backups without pin remain valid; invalid pin types are rejected',()=>
  for(const pinnedAt of ['123',NaN,-1,Infinity,8640000000000001])assert.equal(validBackupProfile({...old,pinnedAt}),false);
 });
 test('actual restore preserves pin order and current selection with fresh imported IDs',async()=>{
- const restore=method(repoSource,'  async restoreFromBackup(','  private async setCurrentInternal(',{profileQueue:new ProfileOperationQueue(),isProfileRestoreInProgress:()=>true,validBackupProfile,I18n,ProfileType,MAX_CONFIG_SIZE:10*1024*1024,util:{TextEncoder:class{encodeInto(v){return new TextEncoder().encode(v)}}}});
- let saved,id=0;const vm={profilesDir:'/fixture',listInternal:async()=>({current:'existing',profiles:[{uid:'existing'}]}),normalizeSubscription:s=>s,newUid:()=>`new${++id}`,writeText:async()=>{},writeProfileContent:async()=>{},saveIndex:async s=>{saved=s},removeQuietly:async()=>{}};
+ const restore=method(repoSource,'  async restoreFromBackup(','  private async setCurrentInternal(',{profileQueue:new ProfileOperationQueue(),isProfileRestoreInProgress:()=>true,validBackupProfile,I18n,ProfileType,MAX_CONFIG_SIZE:10*1024*1024,profileSwitchEpoch:0,util:{TextEncoder:class{encodeInto(v){return new TextEncoder().encode(v)}}}});
+ let saved,id=0;const vm={profilesDir:'/fixture',profilePath:uid=>`/fixture/${uid}.yaml`,listInternal:async()=>({current:'existing',profiles:[{uid:'existing'}]}),normalizeSubscription:s=>s,newUid:()=>`new${++id}`,writeText:async()=>{},writeProfileContent:async()=>{},saveIndex:async s=>{saved=s},removeQuietly:async()=>{},exists:async()=>false};
  await restore.call(vm,{current:'old',entries:[{profile:{uid:'old',name:'A',type:'local',pinnedAt:77},content:'fixture'}]},false);
  assert.equal(saved.current,'existing');assert.equal(saved.profiles[1].pinnedAt,77);assert.equal(saved.profiles[1].uid,'new1');assert.equal(saved.profiles[1].autoUpdate,false);
 });
@@ -98,6 +98,8 @@ test('tap selects only a non-current non-rescue profile, not a separate enable b
  assert.deepEqual(chosen,['b','a']);assert.deepEqual(notices,['subscription_rescue_hint']);
  const card=page.slice(page.indexOf('  ProfileCard('));
  assert.match(card,/onClick\(\(\) => \{ void this\.useProfile\(p\.uid\); \}\)/);
- assert.ok(card.indexOf('useProfile(p.uid)')<card.indexOf('this.toggleAutomatic(p)'));
+ assert.doesNotMatch(card,/this.toggleAutomatic\(p\)/);
+ assert.doesNotMatch(page,/profileSwipeAction\(profile, 'automatic'\)/);
+ assert.match(page,/Toggle\(\{ type: ToggleType.Switch, isOn: this.editingProfile\(\)\?\.autoUpdate === true/);
  assert.match(card,/border\(\{ width: 1, color: p\.uid === this\.currentUid/);
 });

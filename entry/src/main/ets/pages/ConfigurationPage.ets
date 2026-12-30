@@ -1,3 +1,4 @@
+import { externalImportInbox } from '../service/ExternalImport';
 import { PageFade } from '../common/PageTransition';
 import { DESKTOP_DEVICE, desktopActivate } from '../common/DesktopDevice';
 import { showClashToast, showClashDialog } from '../common/ClashPopup';
@@ -83,10 +84,61 @@ export struct ConfigurationPage {
   @State loadError: string = '';
   private repository: ProfileRepository | null = null;
 
+  @StorageProp('ClashH.externalImportEpoch') @Watch('onExternalImport') private importEpoch: number = 0;
+  private externalConfirming: boolean = false;
+  private profileDetailOpen: boolean = false;
+  private dialogDepth: number = 0;
+  private updatingUid: string = '';
+  private deletingUid: string = '';
+  private activatingProfile: boolean = false;
+  private pendingAutomaticTarget: boolean | undefined = undefined;
+  private onExternalImport(): void {
+    if (externalImportInbox.hasPending()) void this.confirmExternalImport();
+  }
+  private canHandleExternalImport(): boolean {
+    return this.pageAlive && this.active && this.appForeground && !this.loading && !this.scanning &&
+      !this.savingMetadata && !this.profileDetailOpen && this.editingUid.length === 0 &&
+      this.dialogDepth === 0 && !this.swipeBusy && this.cleaningUid.length === 0 &&
+      this.recoveringUid.length === 0 && !this.automaticChanging && !this.pinChanging &&
+      this.updatingUid.length === 0 && this.deletingUid.length === 0 && !this.activatingProfile;
+  }
+  private clearEditingFields(): void {
+    this.editingUid = '';
+    this.editingName = '';
+    this.editingUrl = '';
+    this.editingDesc = '';
+  }
+  private onProfileDetailDisappear(): void {
+    this.profileDetailOpen = false;
+    if (!this.savingMetadata) this.clearEditingFields();
+    this.onExternalImport();
+  }
+  private async confirmExternalImport(): Promise<void> {
+    if (this.externalConfirming || !this.canHandleExternalImport()) return;
+    const value = externalImportInbox.peek();
+    if (!value) return;
+    this.externalConfirming = true;
+    let settled = false;
+    try {
+      const source = isHttpSubscription(value) ? inspectSubscriptionUrl(value).host : I18n.t('external_import_node');
+      const decision = await this.confirmExternalImportDialog(I18n.t('external_import_confirm', source));
+      if (decision === 'cancel' && this.pageAlive && this.active && this.appForeground) {
+        settled = externalImportInbox.consume(value);
+      } else if (decision === 'confirm' && this.canHandleExternalImport()) {
+        settled = externalImportInbox.consume(value);
+        if (settled) await this.importFromUrl(false, value);
+      }
+    } finally {
+      this.externalConfirming = false;
+      if (settled && externalImportInbox.hasPending()) this.onExternalImport();
+    }
+  }
+
   aboutToAppear(): void {
     this.pageAlive = true;
     observeDestinationVisibility(this.pathStack, this.onDestinationVisibilityChanged);
     this.refresh();
+    this.onExternalImport();
   }
 
   aboutToDisappear(): void {
@@ -96,12 +148,12 @@ export struct ConfigurationPage {
 
   onActiveChanged(): void {
     ++this.refreshEpoch;
-    if (this.active && this.appForeground) void this.refresh();
+    if (this.active && this.appForeground) { void this.refresh(); this.onExternalImport(); }
   }
 
   onForegroundChanged(): void {
     ++this.refreshEpoch;
-    if (this.pageAlive && this.active && this.appForeground) void this.refresh();
+    if (this.pageAlive && this.active && this.appForeground) { void this.refresh(); this.onExternalImport(); }
   }
 
   onProfileChanged(): void {
@@ -129,7 +181,7 @@ export struct ConfigurationPage {
     } catch (e) {
       if (!this.pageAlive || epoch !== this.refreshEpoch) return;
       // 只记录错误类型，不记录订阅地址等私密端点。
-      console.error('[ConfigurationPage] 读取配置失败: ' + (e as Error).message);
+      console.error('[ConfigurationPage] 读取配置失败: ' + this.redactSensitiveLog((e as Error).message));
       this.loadError = (e as Error).message;
     }
   }
@@ -163,6 +215,7 @@ export struct ConfigurationPage {
       }
     } finally {
       this.scanning = false;
+      this.onExternalImport();
     }
   }
 
@@ -228,16 +281,18 @@ export struct ConfigurationPage {
   }
 
   /** 从链接导入：HTTPS 走订阅下载，节点分享链接在本地转成 Clash 配置 */
-  async importFromUrl(): Promise<void> {
+  async importFromUrl(activate: boolean = true, externalValue: string = ''): Promise<void> {
     if (this.loading) return;
-    const value = normalizeProfileInput(this.urlInput);
+    const value = normalizeProfileInput(externalValue || this.urlInput);
     if (!value) {
       this.toast(I18n.t('config_enter_link'));
+      this.onExternalImport();
       return;
     }
     const subscription = isHttpSubscription(value);
     if (!subscription && !isShareLinkPayload(value)) {
       this.toast(I18n.t('config_unrecognized_link'));
+      this.onExternalImport();
       return;
     }
     let allowInsecureHttp = false;
@@ -249,11 +304,13 @@ export struct ConfigurationPage {
           const riskConfirmed = await this.confirm(I18n.t('config_http_risk_import'));
           if (!riskConfirmed) {
             this.toast(I18n.t('config_import_cancelled'));
+            this.onExternalImport();
             return;
           }
           allowInsecureHttp = true;
         } else {
           this.toast(urlInfo.reason);
+          this.onExternalImport();
           return;
         }
       }
@@ -266,13 +323,15 @@ export struct ConfigurationPage {
         : await repository.importFromShareLinks(value);
       // 发布已落盘的配置变化，让首页立即丢弃旧配置的连接错误。
       this.profileChangeEpoch += 1;
-      await this.activateProfile(profile.uid, I18n.t('config_import_enabled', profile.name));
-      this.urlInput = '';
+      if (activate) await this.activateProfile(profile.uid, I18n.t('config_import_enabled', profile.name));
+      else this.toast(I18n.t('external_import_saved'));
+      if (!externalValue) this.urlInput = '';
     } catch (e) {
-      this.showImportFailure(e as Error);
+      await this.showImportFailure(e as Error);
     } finally {
       this.loading = false;
       await this.refresh();
+      if (externalImportInbox.hasPending()) this.onExternalImport();
     }
   }
 
@@ -287,7 +346,9 @@ export struct ConfigurationPage {
         await this.refresh();
       }
     } catch (e) {
-      this.showImportFailure(e as Error);
+      await this.showImportFailure(e as Error);
+    } finally {
+      this.onExternalImport();
     }
   }
 
@@ -305,11 +366,12 @@ export struct ConfigurationPage {
    * 新导入的配置本体已经保存，不会因为启用失败而丢失。
    */
   private async activateProfile(uid: string, successMessage: string): Promise<void> {
-    if (isProfileRestoreInProgress()) { this.toast(I18n.t('backup_requires_offline')); return; }
+    if (isProfileRestoreInProgress()) { this.toast(I18n.t('backup_requires_offline')); this.onExternalImport(); return; }
     const repository = this.getRepository();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const lease = tryAcquireProfileLease();
-    if (lease === 0) { this.toast(I18n.t('subscription_operation_busy')); return; }
+    if (lease === 0) { this.toast(I18n.t('subscription_operation_busy')); this.onExternalImport(); return; }
+    this.activatingProfile = true;
     let previousUid = '';
     let loadAttempted = false;
     try {
@@ -340,12 +402,14 @@ export struct ConfigurationPage {
           // 保持真实仓库选择，不对未经确认的回滚显示成功。
         }
       }
-      this.showActivationFailure(message, previousRestored);
+      await this.showActivationFailure(message, previousRestored);
     } finally {
       releaseProfileLease(lease);
       // 只有内核加载、索引提交或回滚都已结束，才从真实仓库刷新两种尺寸的桌面卡片。
       if (loadAttempted) void refreshAllCards(context, false);
       await this.refresh();
+      this.activatingProfile = false;
+      this.onExternalImport();
     }
   }
 
@@ -365,11 +429,17 @@ export struct ConfigurationPage {
   }
 
   /** 导入失败用对话框展示完整原因（含逐条分享链接错误），toast 放不下多行文本。 */
-  private showImportFailure(error: Error): void {
+  private redactSensitiveLog(text: string): string {
+    return text
+      .replace(/(?:https?|ss|ssr|vmess|vless|trojan|hysteria2?|tuic|anytls|socks5?):\/\/[^\s"'<>]+/gi, '[redacted]')
+      .replace(/((?:token|password|passwd|uuid|secret|key|auth|obfs-password|private-key)=)[^&\s]+/gi, '$1[redacted]');
+  }
+
+  private async showImportFailure(error: Error): Promise<void> {
     const message = this.describeImportFailure(error);
-    console.error('[ConfigurationPage] 导入失败: ' + message);
+    console.error('[ConfigurationPage] 导入失败: ' + this.redactSensitiveLog(message));
     try {
-      showClashDialog(this.getUIContext(), {
+      await showClashDialog(this.getUIContext(), {
         title: I18n.t('config_import_failed_title'),
         message: message,
         buttons: [{ text: I18n.t('config_got_it'), color: '#E84026' }]
@@ -379,10 +449,10 @@ export struct ConfigurationPage {
     }
   }
 
-  private showActivationFailure(message: string, hadPrevious: boolean): void {
+  private async showActivationFailure(message: string, hadPrevious: boolean): Promise<void> {
     const hint = hadPrevious ? I18n.t('config_activation_kept_previous') : I18n.t('config_activation_saved');
     try {
-      showClashDialog(this.getUIContext(), {
+      await showClashDialog(this.getUIContext(), {
         title: I18n.t('config_activation_failed_title'),
         message: message + '\n' + hint,
         buttons: [{ text: I18n.t('config_got_it'), color: '#E84026' }]
@@ -401,32 +471,38 @@ export struct ConfigurationPage {
     }
     let allowInsecureHttp = false;
     const profileUrl = profile.url;
-    if (profile.type === ProfileType.Remote && profileUrl !== undefined) {
-      const urlInfo = inspectSubscriptionUrl(profileUrl);
-      if (!urlInfo.valid) {
-        if (!urlInfo.secure && urlInfo.host.length > 0) {
-          const riskConfirmed = await this.confirm(I18n.t('config_http_risk_update'));
-          if (!riskConfirmed) {
-            this.toast(I18n.t('config_update_cancelled'));
+    this.updatingUid = profile.uid;
+    try {
+      if (profile.type === ProfileType.Remote && profileUrl !== undefined) {
+        const urlInfo = inspectSubscriptionUrl(profileUrl);
+        if (!urlInfo.valid) {
+          if (!urlInfo.secure && urlInfo.host.length > 0) {
+            const riskConfirmed = await this.confirm(I18n.t('config_http_risk_update'));
+            if (!riskConfirmed) {
+              this.toast(I18n.t('config_update_cancelled'));
+              return;
+            }
+            allowInsecureHttp = true;
+          } else {
+            this.toast(urlInfo.reason);
             return;
           }
-          allowInsecureHttp = true;
-        } else {
-          this.toast(urlInfo.reason);
-          return;
         }
       }
-    }
-    try {
-      await this.getRepository().update(profile, allowInsecureHttp);
-    } catch (e) {
-      console.error('[ConfigurationPage] 更新订阅失败:', (e as Error).message);
-      this.toast(I18n.t('config_update_failed', (e as Error).message));
+      try {
+        await this.getRepository().update(profile, allowInsecureHttp);
+      } catch (e) {
+      console.error('[ConfigurationPage] 更新订阅失败:', this.redactSensitiveLog((e as Error).message));
+        this.toast(I18n.t('config_update_failed', (e as Error).message));
+        await this.refresh();
+        return;
+      }
       await this.refresh();
-      return;
+      this.toast(I18n.t(this.hasCleanup(profile.uid) ? 'subscription_cleanup_pending' : 'config_updated'));
+    } finally {
+      if (this.updatingUid === profile.uid) this.updatingUid = '';
+      this.onExternalImport();
     }
-    await this.refresh();
-    this.toast(I18n.t(this.hasCleanup(profile.uid) ? 'subscription_cleanup_pending' : 'config_updated'));
   }
 
   hasRescue(uid: string): boolean {
@@ -450,6 +526,7 @@ export struct ConfigurationPage {
     } finally {
       await this.refresh();
       this.cleaningUid = '';
+      this.onExternalImport();
     }
   }
 
@@ -467,11 +544,20 @@ export struct ConfigurationPage {
       // 以文件系统实际状态重读，绝不因一次异常就隐藏仍保留的救援入口。
       await this.refresh();
       this.recoveringUid = '';
+      this.onExternalImport();
     }
   }
 
-  async toggleAutomatic(profile: Profile): Promise<void> {
+  async toggleAutomatic(profile: Profile, enabled?: boolean): Promise<void> {
+    const pendingTarget: boolean | undefined = enabled !== undefined ? enabled : this.pendingAutomaticTarget;
+    this.pendingAutomaticTarget = undefined;
     if (this.automaticChanging || this.recoveringUid.length > 0) return;
+    const editingUrl = this.editingUid !== undefined && this.editingUid.length > 0 && this.editingUid === profile.uid
+      ? (this.editingUrl ?? '').trim() : undefined;
+    if (editingUrl !== undefined && editingUrl !== (profile.url ?? '')) {
+      this.toast(I18n.t('subscription_auto_save_first_hint'));
+      return;
+    }
     if (!canAutomaticallyCheck(profile)) {
       this.toast(I18n.t('subscription_auto_https_only'));
       return;
@@ -482,12 +568,20 @@ export struct ConfigurationPage {
       const data = await repository.list();
       const current = data.profiles.find((item: Profile) => item.uid === profile.uid);
       if (!current) throw new Error(I18n.t('profile_repo_not_found'));
+      const currentEditingUrl = this.editingUid !== undefined && this.editingUid.length > 0 &&
+        this.editingUid === current.uid ? (this.editingUrl ?? '').trim() : undefined;
+      if (currentEditingUrl !== undefined && currentEditingUrl !== (current.url ?? '')) {
+        this.toast(I18n.t('subscription_auto_save_first_hint'));
+        return;
+      }
       if (!canAutomaticallyCheck(current)) throw new Error(I18n.t('subscription_auto_https_only'));
-      await repository.setAutomatic(current.uid, current.autoUpdate !== true);
+      const target: boolean = typeof pendingTarget === 'boolean' ? pendingTarget : (current.autoUpdate !== true);
+      await repository.setAutomatic(current.uid, target);
     } catch (error) { this.toast((error as Error).message); }
     finally {
       await this.refresh();
       this.automaticChanging = false;
+      this.onExternalImport();
     }
   }
 
@@ -511,31 +605,37 @@ export struct ConfigurationPage {
     if (this.recoveringUid.length > 0 || this.hasRescue(profile.uid)) {
       this.toast(I18n.t('subscription_rescue_hint')); return;
     }
-    const confirmed = await this.confirm(I18n.t('config_delete_confirm', profile.name));
-    if (!confirmed) return;
+    this.deletingUid = profile.uid;
     try {
-      if (profile.uid === this.currentUid) {
-        // 删除当前配置前必须先停止 VPN，否则内核会继续使用已删除的 YAML。
-        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-        let result: VpnStopResult;
-        try {
-          result = await VpnControlService.stop(context);
-        } catch (error) {
-          this.toast(I18n.t('config_stop_vpn_failed', (error as Error).message));
-          return;
+      const confirmed = await this.confirm(I18n.t('config_delete_confirm', profile.name));
+      if (!confirmed) return;
+      try {
+        if (profile.uid === this.currentUid) {
+          // 删除当前配置前必须先停止 VPN，否则内核会继续使用已删除的 YAML。
+          const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          let result: VpnStopResult;
+          try {
+            result = await VpnControlService.stop(context);
+          } catch (error) {
+            this.toast(I18n.t('config_stop_vpn_failed', (error as Error).message));
+            return;
+          }
+          result.warnings.forEach((warning: string) => this.toast(warning));
+          if (!result.confirmed) {
+            this.toast(I18n.t('config_vpn_not_confirmed'));
+            return;
+          }
         }
-        result.warnings.forEach((warning: string) => this.toast(warning));
-        if (!result.confirmed) {
-          this.toast(I18n.t('config_vpn_not_confirmed'));
-          return;
-        }
+        await this.getRepository().delete(profile);
+        this.profileChangeEpoch += 1;
+        await this.refresh();
+        this.toast(I18n.t('config_deleted'));
+      } catch (error) {
+        this.toast(I18n.t('config_delete_failed', (error as Error).message));
       }
-      await this.getRepository().delete(profile);
-      this.profileChangeEpoch += 1;
-      await this.refresh();
-      this.toast(I18n.t('config_deleted'));
-    } catch (error) {
-      this.toast(I18n.t('config_delete_failed', (error as Error).message));
+    } finally {
+      if (this.deletingUid === profile.uid) this.deletingUid = '';
+      this.onExternalImport();
     }
   }
 
@@ -547,17 +647,45 @@ export struct ConfigurationPage {
     this.editingName = latest.name;
     this.editingUrl = latest.url ?? '';
     this.editingDesc = latest.desc ?? '';
-    this.pathStack.pushPathByName('profile-detail', null);
+    this.profileDetailOpen = true;
+    try {
+      this.pathStack.pushPathByName('profile-detail', null);
+    } catch (_) {
+      this.profileDetailOpen = false;
+      this.clearEditingFields();
+      this.onExternalImport();
+    }
   }
 
   editingProfile(): Profile | undefined {
     return this.profiles.find((profile: Profile) => profile.uid === this.editingUid);
   }
 
+  private hasUnsavedSubscriptionUrl(profile?: Profile): boolean {
+    if (profile === undefined) return false;
+    if (this.editingUid === undefined || this.editingUid.length === 0 || this.editingUid !== profile.uid) return false;
+    return (this.editingUrl ?? '').trim() !== (profile.url ?? '');
+  }
+
+  private onAutomaticSwitchChanged(enabled: boolean): void {
+    const current = this.editingProfile();
+    if (!current) return;
+    if (this.hasUnsavedSubscriptionUrl(current)) {
+      this.toast(I18n.t('subscription_auto_save_first_hint'));
+      return;
+    }
+    this.pendingAutomaticTarget = enabled;
+    if (current && enabled !== (current.autoUpdate === true)) void this.toggleAutomatic(current);
+    else this.pendingAutomaticTarget = undefined;
+  }
+
   async saveProfileMetadata(): Promise<void> {
     if (this.savingMetadata) return;
     let allowInsecureHttp = false;
     const editing = this.editingProfile();
+    const requestedUrl = this.editingUrl.trim();
+    const urlChanged = editing !== undefined && editing.type === ProfileType.Remote &&
+      requestedUrl !== (editing.url ?? '');
     if (editing !== undefined && editing.type === ProfileType.Remote) {
       const urlInfo = inspectSubscriptionUrl(this.editingUrl);
       if (!urlInfo.valid) {
@@ -580,17 +708,32 @@ export struct ConfigurationPage {
         this.editingUid, this.editingName, this.editingUrl, this.editingDesc, allowInsecureHttp);
       this.profileChangeEpoch += 1;
       await this.refresh();
-      this.toast(I18n.t('config_metadata_saved'));
-      this.pathStack.pop();
+      const saved = this.editingProfile();
+      this.editingUrl = saved?.url ?? requestedUrl;
+      this.toast(I18n.t(urlChanged ? 'config_metadata_saved_auto_reset' : 'config_metadata_saved'));
+      const shouldPop = this.profileDetailOpen;
+      this.profileDetailOpen = false;
+      this.clearEditingFields();
+      if (shouldPop) this.pathStack.pop();
     } catch (error) {
       this.toast(I18n.t('config_save_failed', (error as Error).message));
     } finally {
       this.savingMetadata = false;
+      if (!this.profileDetailOpen) this.clearEditingFields();
+      this.onExternalImport();
     }
   }
 
   confirm(message: string): Promise<boolean> {
     return new Promise((resolve) => {
+      this.dialogDepth = (this.dialogDepth || 0) + 1;
+      let settled = false;
+      const finish = (value: boolean): void => {
+        if (settled) return;
+        settled = true;
+        this.dialogDepth = Math.max(0, (this.dialogDepth || 0) - 1);
+        resolve(value);
+      };
       try {
         showClashDialog(this.getUIContext(), {
           title: message,
@@ -598,10 +741,42 @@ export struct ConfigurationPage {
             { text: I18n.t('common_cancel'), color: '#666666' },
             { text: I18n.t('common_confirm'), color: '#E84026' }
           ]
-        }).then((res) => resolve(res.index === 1))
-          .catch(() => resolve(false));
+        }).then((res) => finish(res.index === 1))
+          .catch(() => finish(false));
       } catch (error) {
-        resolve(false);
+        finish(false);
+      }
+    });
+  }
+
+  /** 区分用户取消与确认弹窗不可用；不可用时保留队列，等待下一次可处理事件重试。 */
+  private confirmExternalImportDialog(message: string): Promise<string> {
+    return new Promise((resolve) => {
+      this.dialogDepth = (this.dialogDepth || 0) + 1;
+      let settled = false;
+      const finish = (value: string): void => {
+        if (settled) return;
+        settled = true;
+        this.dialogDepth = Math.max(0, (this.dialogDepth || 0) - 1);
+        resolve(value);
+      };
+      try {
+        showClashDialog(this.getUIContext(), {
+          title: message,
+          buttons: [
+            { text: I18n.t('common_cancel'), color: '#666666' },
+            { text: I18n.t('common_confirm'), color: '#E84026' }
+          ]
+        }).then((res) => {
+          if (res && res.index === 1) finish('confirm');
+          else if (res && res.index === 0) finish('cancel');
+          else finish('unavailable');
+        }).catch((error: Error) => {
+          const detail = error as Error;
+          finish(detail && detail.message === 'dialog_cancelled' ? 'cancel' : 'unavailable');
+        });
+      } catch (error) {
+        finish('unavailable');
       }
     });
   }
@@ -618,7 +793,7 @@ export struct ConfigurationPage {
     try {
       showClashToast(this.getUIContext(), message);
     } catch (error) {
-      console.warn('[ConfigurationPage] 显示提示失败: ' + (error as Error).message);
+      console.warn('[ConfigurationPage] 显示提示失败: ' + this.redactSensitiveLog((error as Error).message));
     }
   }
 
@@ -794,6 +969,27 @@ export struct ConfigurationPage {
               .borderRadius(14)
             }
 
+            if (this.editingProfile()?.type === ProfileType.Remote) {
+              Row({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text($r('app.string.subscription_auto_title')).fontSize(15).fontColor($r('sys.color.font_primary'))
+                  Text(this.hasUnsavedSubscriptionUrl(this.editingProfile()) ?
+                    $r('app.string.subscription_auto_save_first_hint') :
+                    this.editingProfile() && canAutomaticallyCheck(this.editingProfile() as Profile) ?
+                      $r('app.string.subscription_auto_edit_hint') : $r('app.string.subscription_auto_https_only'))
+                    .fontSize(12).fontColor($r('sys.color.font_secondary'))
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.editingProfile()?.autoUpdate === true })
+                  .accessibilityText($r('app.string.subscription_auto_title'))
+                  .enabled(!this.automaticChanging && !this.savingMetadata && this.recoveringUid.length === 0 &&
+                    !this.hasUnsavedSubscriptionUrl(this.editingProfile()) &&
+                    this.editingProfile() !== undefined && canAutomaticallyCheck(this.editingProfile() as Profile))
+                  .onChange((enabled: boolean) => {
+                    this.onAutomaticSwitchChanged(enabled);
+                  })
+              }.width('100%').padding(14).backgroundColor($r('sys.color.comp_background_primary')).borderRadius(14)
+            }
+
             Column({ space: 8 }) {
               Text($r('app.string.config_note'))
                 .fontSize(12)
@@ -838,6 +1034,7 @@ export struct ConfigurationPage {
       }])
       .opacity(this.pageFade.opacityFor(name))
       .hideBackButton(false)
+      .onDisAppear(() => { this.onProfileDetailDisappear(); })
       .width('100%')
       .height('100%')
       .backgroundColor($r('sys.color.background_secondary'))
@@ -889,7 +1086,10 @@ export struct ConfigurationPage {
       // 排序偏好不影响连接状态，不发送配置内容变化事件。
       await this.refresh();
     } catch (error) { this.toast((error as Error).message); }
-    finally { this.pinChanging = false; }
+    finally {
+      this.pinChanging = false;
+      this.onExternalImport();
+    }
   }
 
   private async profileSwipeAction(profile: Profile, action: string): Promise<void> {
@@ -904,7 +1104,10 @@ export struct ConfigurationPage {
         if (latest.type !== ProfileType.Remote) { this.toast(I18n.t('profile_repo_local_no_update')); return; }
         await this.updateProfile(latest);
       } else if (action === 'delete') await this.deleteProfile(latest);
-    } finally { this.swipeBusy = false; }
+    } finally {
+      this.swipeBusy = false;
+      this.onExternalImport();
+    }
   }
 
   private profileSwipeOptions(profile: Profile): SwipeActionOptions {
@@ -1032,14 +1235,10 @@ export struct ConfigurationPage {
       if (p.type === ProfileType.Remote || this.hasCleanup(p.uid) || this.hasRescue(p.uid)) {
         Column({ space: 3 }) {
           if (p.type === ProfileType.Remote) {
-            Button(!canAutomaticallyCheck(p) ? $r('app.string.subscription_auto_https_only') :
+            Text(!canAutomaticallyCheck(p) ? $r('app.string.subscription_auto_https_only') :
               p.autoUpdate === true ? $r('app.string.subscription_auto_on') : $r('app.string.subscription_auto_off'))
-              .buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(11)
-              .enabled(!this.automaticChanging && this.recoveringUid.length === 0 && canAutomaticallyCheck(p))
+              .fontSize(11).fontColor($r('sys.color.font_tertiary'))
               .accessibilityDescription($r('app.string.subscription_auto_hint'))
-              .onClick(() => this.toggleAutomatic(p))
-            Text($r('app.string.subscription_auto_visible_hint')).fontSize(10)
-              .fontColor($r('sys.color.font_tertiary')).width('100%')
           }
           if (this.hasCleanup(p.uid)) {
             Text($r('app.string.subscription_cleanup_pending')).fontSize(11).fontColor($r('app.color.warning'))

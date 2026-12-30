@@ -4,6 +4,7 @@ import { ExitCheckState } from '../service/ExitIp';
 
 @Component
 export struct IpCheck {
+  @Prop embedded: boolean = false;
   @Prop mode: string = 'rule';
   @Prop result: ExitCheckState = new ExitCheckState();
   check: (backup: boolean) => void = () => {};
@@ -78,7 +79,9 @@ export struct IpCheck {
           .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.button_container_background'))
           .onClick(() => this.check(false))
       }
-    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
-    .borderRadius(16).backgroundColor($r('sys.color.comp_background_primary'))
+    }.width('100%').padding({ left: this.embedded ? 0 : 16, right: this.embedded ? 0 : 16,
+      top: this.embedded ? 2 : 12, bottom: this.embedded ? 0 : 12 })
+    .borderRadius(this.embedded ? 0 : 16)
+    .backgroundColor(this.embedded ? Color.Transparent : $r('sys.color.comp_background_primary'))
   }
 }

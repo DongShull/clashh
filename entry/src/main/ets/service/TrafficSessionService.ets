@@ -14,6 +14,7 @@
 // 全部输入来自既有 RPC，不新增 RPC，不改内核，不存 host/IP/进程名。
 
 import { isOwnVpnActive } from './VpnNetworkStatus';
+import { LiveTrafficPoint, validatedLiveTrend } from '../common/LiveTrafficTrend';
 import { VpnControlService } from './VpnControlService';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -69,6 +70,8 @@ interface TrafficAccountingSample {
 interface TrafficNowPayload {
   up: number;
   down: number;
+  trendSessionId?: string;
+  trend?: LiveTrafficPoint[];
 }
 
 /** 展示用维度行。 */
@@ -88,6 +91,7 @@ export interface SessionTrafficState {
   down: number;
   sessionUp: number;
   sessionDown: number;
+  liveTrend?: LiveTrafficPoint[];
   trafficMonth: string;
   monthlyTraffic: MonthlyProfileTraffic[];
   /** 本月跨月采样缺口（字节已知、月份无法归属，未计入月度行） */
@@ -115,7 +119,7 @@ export interface SessionTrafficState {
 function emptySessionTrafficState(): SessionTrafficState {
   return {
     connected: false, sessionId: '',
-    up: 0, down: 0, sessionUp: 0, sessionDown: 0,
+    up: 0, down: 0, sessionUp: 0, sessionDown: 0, liveTrend: [],
     trafficMonth: '', monthlyTraffic: [], monthlyGaps: [],
     byEgress: [], byRule: [],
     residualUp: 0, residualDown: 0,
@@ -205,6 +209,7 @@ export class TrafficSessionService {
       down: prev.down,
       sessionUp: prev.sessionUp,
       sessionDown: prev.sessionDown,
+      liveTrend: prev.liveTrend ?? [],
       trafficMonth: this.monthlySnapshot.month,
       monthlyTraffic: this.monthlySnapshot.rows,
       monthlyGaps: this.monthlySnapshot.gaps,
@@ -467,16 +472,18 @@ export class TrafficSessionService {
       const activeSamples: FlowSample[] = active.map(flowSampleFromConnection);
       const historySamples: FlowSample[] = history.map(flowSampleFromConnection);
       this.ledger.observeWithHistory(upTotal, downTotal, activeSamples, historySamples);
+      let trend: LiveTrafficPoint[] = this.lastState.sessionId === sessionId ? this.lastState.liveTrend ?? [] : [];
       try {
-        const nowRaw = await this.client.request(RpcMethod.QueryTrafficNow, [], 5000);
+        const nowRaw = await this.client.request(RpcMethod.QueryTrafficNow, ['with-history'], 5000);
         const now = JSON.parse(nowRaw) as TrafficNowPayload;
         this.lastUp = now.up ?? 0;
         this.lastDown = now.down ?? 0;
+        if (now.trendSessionId === sessionId && Array.isArray(now.trend)) trend = validatedLiveTrend(now.trend);
       } catch (e) {
         console.warn('[TrafficSessionService] 速率暂不可用: ' + (e as Error).message);
       }
       if (token !== VpnControlService.observationToken()) return;
-      this.emit(this.buildState(true, sessionId, upTotal, downTotal));
+      this.emit(this.buildState(true, sessionId, upTotal, downTotal, trend));
     } catch (e) {
       if (token !== VpnControlService.observationToken()) return;
       console.error('[TrafficSessionService] 刷新失败: ' + (e as Error).message);
@@ -486,7 +493,7 @@ export class TrafficSessionService {
   }
 
   private buildState(connected: boolean, sessionId: string,
-    upTotal: number, downTotal: number): SessionTrafficState {
+    upTotal: number, downTotal: number, trend: LiveTrafficPoint[]): SessionTrafficState {
     const active = this.ledger.activeBreakdown();
     const session = this.ledger.sessionTotals(upTotal, downTotal);
     const residual = this.ledger.residual(upTotal, downTotal);
@@ -500,6 +507,7 @@ export class TrafficSessionService {
       down: this.lastDown,
       sessionUp: session.upload,
       sessionDown: session.download,
+      liveTrend: trend,
       trafficMonth: this.monthlySnapshot.month,
       monthlyTraffic: this.monthlySnapshot.rows,
       monthlyGaps: this.monthlySnapshot.gaps,

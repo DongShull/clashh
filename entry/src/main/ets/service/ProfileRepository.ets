@@ -1,4 +1,4 @@
-import { clearProfileCache } from './ProfileCache';
+import { clearProfileCache, profileContentKey } from './ProfileCache';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -11,7 +11,7 @@ import {
   RecoveredProfile
 } from './ProfileInput';
 import { ProfileOperationQueue, parseSubscriptionQuota, shouldCheckSubscription } from './SubscriptionPolicy';
-import { ensureCoreProfile, awaitWarmUp, resetWarmUp, validateDesktopDraft, loadDesktopDraftRules } from './CoreSession';
+import { ensureCoreProfile, awaitWarmUp, resetWarmUp, validateDesktopDraft, loadDesktopDraftRules, validateConfigInCore, CoreConfigValidation } from './CoreSession';
 import { isProfileRestoreInProgress, beginProfileRestore, endProfileRestore } from './BackupRestoreGate';
 import { VpnControlService } from './VpnControlService';
 import { VpnSessionStore } from './VpnSessionStore';
@@ -33,9 +33,40 @@ export interface ProfileStoreData {
 
 export interface ProfilePresentationData { store: ProfileStoreData; rescueUids: string[]; cleanupUids: string[]; }
 
+/** 订阅更新提交前原生验证失败：invalid 表示内容无效；transient/provider_unavailable 表示外部暂时不可用。 */
+export class SubscriptionUpdateError extends Error {
+  errorKind: string;
+  transient: boolean;
+
+  constructor(message: string, errorKind: string, transient: boolean) {
+    super(message);
+    this.name = 'SubscriptionUpdateError';
+    this.errorKind = errorKind;
+    this.transient = transient;
+  }
+}
+
+export interface ProfileUpdateOutcome extends Profile {
+  updateSucceeded?: boolean;
+  updateContentChanged?: boolean;
+  updateWasCurrent?: boolean;
+  updateEventPublished?: boolean;
+}
+
+/** 节点选择落盘前必须确认的完整配置/运行态身份；缺失或不一致一律拒绝写入。 */
+export interface ProxySelectionIdentity {
+  profileId: string;
+  configVersion: string;
+  configRevision: number;
+  runtimeToken: string;
+}
+
 export interface ProfileBackupEntry { profile: Profile; content: string; }
 export interface ProfileBackupSnapshot { current: string; entries: ProfileBackupEntry[]; }
 const profileQueue = new ProfileOperationQueue();
+// 当前配置切换代次（进程内共享）。节点选择在入队时记录该值，
+// 提交前必须仍一致，避免 A→B→A 后旧页面的延迟选择写回当前配置。
+let profileSwitchEpoch: number = 0;
 
 const MAX_CONFIG_SIZE = 10 * 1024 * 1024;
 /**
@@ -58,6 +89,92 @@ const MAX_INDEX_FILE_SIZE = 1024 * 1024;
 function desktopApplyFailure(code: string, cause: Error): Error {
   const reason: string = cause.message ?? '';
   return new Error(reason.length > 0 ? code + ': ' + reason : code);
+}
+
+const PROFILE_WRITE_CHUNK_BYTES: number = 256 * 1024;
+
+function isUtf8HighSurrogate(code: number): boolean {
+  return code >= 0xD800 && code <= 0xDBFF;
+}
+
+function isUtf8LowSurrogate(code: number): boolean {
+  return code >= 0xDC00 && code <= 0xDFFF;
+}
+
+/** 与 ConfigStaging/TextEncoder 一致的 UTF-8 编码；孤立代理项按 U+FFFD 三字节处理。 */
+function encodeProfileUtf8(text: string): Uint8Array {
+  let length = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isUtf8HighSurrogate(code) && i + 1 < text.length && isUtf8LowSurrogate(text.charCodeAt(i + 1))) {
+      length += 4;
+      i++;
+    } else if (isUtf8HighSurrogate(code) || isUtf8LowSurrogate(code)) {
+      length += 3;
+    } else if (code < 0x80) {
+      length += 1;
+    } else if (code < 0x800) {
+      length += 2;
+    } else {
+      length += 3;
+    }
+  }
+  const bytes: Uint8Array = new Uint8Array(length);
+  let offset = 0;
+  for (let i = 0; i < text.length; i++) {
+    let code = text.charCodeAt(i);
+    if (isUtf8HighSurrogate(code)) {
+      if (i + 1 < text.length && isUtf8LowSurrogate(text.charCodeAt(i + 1))) {
+        code = 0x10000 + ((code - 0xD800) << 10) + (text.charCodeAt(i + 1) - 0xDC00);
+        i++;
+      } else {
+        code = 0xFFFD;
+      }
+    } else if (isUtf8LowSurrogate(code)) {
+      code = 0xFFFD;
+    }
+    if (code < 0x80) {
+      bytes[offset++] = code;
+    } else if (code < 0x800) {
+      bytes[offset++] = 0xC0 | (code >> 6);
+      bytes[offset++] = 0x80 | (code & 0x3F);
+    } else if (code < 0x10000) {
+      bytes[offset++] = 0xE0 | (code >> 12);
+      bytes[offset++] = 0x80 | ((code >> 6) & 0x3F);
+      bytes[offset++] = 0x80 | (code & 0x3F);
+    } else {
+      bytes[offset++] = 0xF0 | (code >> 18);
+      bytes[offset++] = 0x80 | ((code >> 12) & 0x3F);
+      bytes[offset++] = 0x80 | ((code >> 6) & 0x3F);
+      bytes[offset++] = 0x80 | (code & 0x3F);
+    }
+  }
+  return bytes;
+}
+
+/**
+ * fileIo.write 可能只写入部分字节（甚至跨多字节 UTF-8 字符边界）。
+ * 每次用独立 ArrayBuffer 从上次实际写入偏移继续；只有全部字节写完才算成功，
+ * 零进展/负值/越界/非整数/非数值返回值立即失败，避免死循环或把截断内容当成功。
+ */
+async function writeProfileAllBytes(fd: number, bytes: Uint8Array): Promise<void> {
+  let offset = 0;
+  let chunkSize = PROFILE_WRITE_CHUNK_BYTES;
+  while (offset < bytes.length) {
+    const end = Math.min(offset + chunkSize, bytes.length);
+    const part: Uint8Array = bytes.slice(offset, end);
+    const written: number = await fileIo.write(fd, part.buffer as ArrayBuffer);
+    if (typeof written !== 'number' || !Number.isFinite(written) || !Number.isInteger(written) ||
+      written <= 0 || written > part.length) {
+      throw new Error('profile_write_incomplete');
+    }
+    offset += written;
+    if (written < part.length) {
+      chunkSize = Math.max(1, written);
+    } else if (chunkSize < PROFILE_WRITE_CHUNK_BYTES) {
+      chunkSize = Math.min(PROFILE_WRITE_CHUNK_BYTES, chunkSize * 2);
+    }
+  }
 }
 
 /**
@@ -283,9 +400,9 @@ export class ProfileRepository {
         let reloadAttempted = false;
         let committed = false;
         try {
-          await this.writeText(lastGood + '.commit', transactionId, true);
-          await this.writeText(lastGood + '.applied', content, true);
-          await this.writeText(lastGood, previous, true);
+          await this.writeText(lastGood + '.commit', transactionId, true, true);
+          await this.writeText(lastGood + '.applied', content, true, true);
+          await this.writeText(lastGood, previous, true, true);
           if (await fileIo.readText(lastGood) !== previous ||
             await fileIo.readText(lastGood + '.applied') !== content ||
             await fileIo.readText(lastGood + '.commit') !== transactionId) throw new Error('DESKTOP_LOCAL_SNAPSHOT_FAILED');
@@ -552,14 +669,24 @@ export class ProfileRepository {
     });
   }
 
-  async setProxySelection(uid: string, groupName: string, proxyName: string): Promise<void> {
+  async setProxySelection(uid: string, groupName: string, proxyName: string,
+    expectedIdentity?: ProxySelectionIdentity | null,
+    verifyKernelIdentity?: ((expected: ProxySelectionIdentity) => Promise<boolean>) | null,
+    capturedSwitchEpoch?: number): Promise<void> {
+    const invokedSwitchEpoch = typeof capturedSwitchEpoch === 'number' ? capturedSwitchEpoch : profileSwitchEpoch;
     return profileQueue.run(async (): Promise<void> => {
       return this.withMutation(async (leaseToken: number): Promise<void> => {
       if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
-      return this.setProxySelectionInternal(uid, groupName, proxyName);
+      return this.setProxySelectionInternal(uid, groupName, proxyName, expectedIdentity, verifyKernelIdentity,
+        leaseToken, invokedSwitchEpoch);
 
       });
     });
+  }
+
+  /** 节点选择发起时捕获共享切换代次；A→B→A 后提交前必须与发起值一致。 */
+  selectionSwitchEpoch(): number {
+    return profileSwitchEpoch;
   }
 
   async delete(profile: Profile): Promise<void> {
@@ -667,8 +794,8 @@ export class ProfileRepository {
 
   private async importFromUrlInternal(url: string, allowInsecureHttp: boolean = false): Promise<Profile> {
     this.ensureSubscriptionUrl(url, allowInsecureHttp);
-    const content = await this.download(url);
     const uid = this.newUid();
+    const content = await this.download(url, uid);
     const profile: Profile = {
       uid,
       type: ProfileType.Remote,
@@ -690,6 +817,7 @@ export class ProfileRepository {
   private async importFromShareLinksInternal(raw: string): Promise<Profile> {
     const result: ShareLinkResult = convertShareLinks(raw);
     const uid = this.newUid();
+    const content = await this.normalizeSubscription(result.yaml, uid, '');
     const profile: Profile = {
       uid,
       type: ProfileType.Local,
@@ -698,7 +826,7 @@ export class ProfileRepository {
       desc: I18n.t('share_import_desc', result.count),
       updated: Date.now()
     };
-    await this.saveNewProfile(profile, result.yaml);
+    await this.saveNewProfile(profile, content);
     return profile;
   }
 
@@ -728,9 +856,9 @@ export class ProfileRepository {
 
     try {
       const content = await fileIo.readText(destination);
-      const normalized = await this.normalizeSubscription(content);
+      const normalized = await this.normalizeSubscription(content, uid, '');
       if (normalized !== content) {
-        await this.writeText(destination, normalized);
+        await this.writeText(destination, normalized, false, true);
       }
       const profile: Profile = {
         uid,
@@ -740,10 +868,12 @@ export class ProfileRepository {
         updated: Date.now()
       };
       store.profiles.push(profile);
-      if (store.current.length === 0) {
+      const selectedFirst = store.current.length === 0;
+      if (selectedFirst) {
         store.current = profile.uid;
       }
       await this.saveIndex(store);
+      if (selectedFirst) profileSwitchEpoch++;
       return profile;
     } catch (error) {
       if (await this.exists(destination)) {
@@ -754,6 +884,59 @@ export class ProfileRepository {
         }
       }
       throw new Error((error as Error).message);
+    }
+  }
+
+  /** 计算正文的内容版本（与内核 profileCacheKey 同源）；旧测试夹具无 ProfileCache 绑定时用稳定摘要。 */
+  async contentVersionFor(uid: string, content: string): Promise<string> {
+    if (typeof profileContentKey === 'function') {
+      const key = await profileContentKey(uid, content);
+      if (typeof key === 'string' && key.length > 0) return key;
+    }
+    let hash = 2166136261;
+    for (let i = 0; i < content.length; i++) {
+      hash ^= content.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return 'fnv-' + uid.length.toString() + '-' + content.length.toString() + '-' + (hash >>> 0).toString(16);
+  }
+
+  async profileContentVersion(uid: string): Promise<string> {
+    const content = await fileIo.readText(this.profilePath(uid));
+    return this.contentVersionFor(uid, content);
+  }
+
+  /** 发布活动配置变化事件；返回是否成功递增 AppStorage 水位。 */
+  private publishCurrentProfileChange(): boolean {
+    if (typeof AppStorage === 'undefined') return false;
+    const revision = AppStorage.get<number>('ClashH.profileChangeEpoch') ?? 0;
+    AppStorage.setOrCreate<number>('ClashH.profileChangeEpoch', revision + 1);
+    return true;
+  }
+
+  /** 在提交前通过隔离的内核解析验证正文；不 Load、不切活动配置。 */
+  private async validateForCommit(content: string, profileId: string, configVersion: string,
+    isCurrent: boolean, leaseToken: number): Promise<CoreConfigValidation> {
+    if (typeof validateConfigInCore !== 'function') {
+      return { valid: false, errorKind: 'validator_unavailable', message: 'validator_unavailable', transient: false };
+    }
+    try {
+      const result = await validateConfigInCore(this.context as common.UIAbilityContext, content, profileId, configVersion,
+        leaseToken, isCurrent);
+      if (result && result.valid === true) {
+        return { valid: true, errorKind: '', message: '', transient: false };
+      }
+      const kind = result && typeof result.errorKind === 'string' && result.errorKind.length > 0
+        ? result.errorKind : (result && result.transient === true ? 'provider_unavailable' : 'invalid');
+      const transient = (result && result.transient === true) || kind === 'provider_unavailable' || kind === 'transient';
+      return { valid: false, errorKind: kind, message: result && typeof result.message === 'string' ? result.message : '', transient };
+    } catch (error) {
+      const message = (error as Error).message ?? '';
+      // 租约/恢复门禁错误属于调用方状态，原样传播而不是误报内容无效。
+      if (message.indexOf('backup_requires_offline') >= 0 || message.indexOf('subscription_operation_busy') >= 0) {
+        throw error as Error;
+      }
+      return { valid: false, errorKind: 'provider_unavailable', message, transient: true };
     }
   }
 
@@ -771,35 +954,60 @@ export class ProfileRepository {
         !shouldCheckSubscription(current.lastCheckAt, Date.now()))) return current;
       this.ensureSubscriptionUrl(current.url, allowInsecureHttp);
       const lastGood = this.profilePath(current.uid) + '.last-good';
-      // 上次恢复未确认（也可能是提交后强杀）的快照不能被下一次下载覆盖。
-      // 没有证明正文与运行状态已经恢复前，保守拒绝本次更新并保留唯一救援副本。
+      const wasCurrent = store.current === current.uid;
+      // 上次未确认的快照不能覆盖；已验证提交但仍待清理的快照延迟到新正文隔离验证通过后再清理。
+      let hadCommittedSnapshot = false;
       if (await this.exists(lastGood)) {
         if (await this.isCommittedSnapshot(current)) {
-          try { await this.clearCommittedSnapshot(current); }
-          catch (_) { throw new Error(I18n.t('subscription_cleanup_failed')); }
+          hadCommittedSnapshot = true;
         } else throw new Error(I18n.t('subscription_rollback_failed'));
       }
       const original = JSON.parse(JSON.stringify(current)) as Profile;
       const previous = await fileIo.readText(this.profilePath(current.uid));
       const checkedAt = Date.now();
       let committed = false;
+      let groupLoss = false;
       let transactionId = '';
       let writeAttempted = false;
       let reloadAttempted = false;
+      let validationFailure: SubscriptionUpdateError | null = null;
       try {
-        const content = await this.download(current.url);
+        // 原生隔离验证统一在正文确认变化后提交前执行；download 此处只做下载与结构检查。
+        const content = await this.download(current.url, current.uid, '', false);
         if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
         const quota = this.downloadedQuota;
         const unchanged = content === previous;
+        let nextVersion = '';
         if (!unchanged) {
+          const oldCheck = await inspectConfigContentAsync(previous);
+          const nextCheck = await inspectConfigContentAsync(content);
+          // A standalone-node import is valid; an existing grouped subscription must not silently lose all groups.
+          if ((oldCheck.groupCount ?? 0) > 0 && (nextCheck.groupCount ?? 0) === 0) {
+            groupLoss = true;
+            throw new Error(I18n.t('subscription_group_loss'));
+          }
+          nextVersion = await this.contentVersionFor(current.uid, content);
+          const verdict = await this.validateForCommit(content, current.uid, nextVersion, wasCurrent, leaseToken);
+          if (!verdict.valid) {
+            const kind = verdict.errorKind.length > 0 ? verdict.errorKind : (verdict.transient ? 'provider_unavailable' : 'invalid');
+            const detail = verdict.message.length > 0 ? verdict.message : kind;
+            const base = verdict.transient ? I18n.t('subscription_failed_retained') : I18n.t('profile_repo_invalid_yaml', detail);
+            validationFailure = new SubscriptionUpdateError(base + ' [' + kind + ']', kind, verdict.transient);
+            throw validationFailure;
+          }
+          // 新正文已通过隔离解析。只有这时才允许替换旧的已提交救援副本。
+          if (hadCommittedSnapshot) {
+            try { await this.clearCommittedSnapshot(current); }
+            catch (_) { throw new Error(I18n.t('subscription_cleanup_failed')); }
+            hadCommittedSnapshot = false;
+          }
           // 本次更新的已知可用正文单独保存，回滚绝不覆写这份快照。
           transactionId = this.newUid();
-          await this.writeText(lastGood + '.commit', transactionId, true);
+          await this.writeText(lastGood + '.commit', transactionId, true, true);
           if (await fileIo.readText(lastGood + '.commit') !== transactionId) throw new Error(I18n.t('subscription_rollback_failed'));
-          // 提交身份还绑定已验证新正文，索引保存的异常窗口也不能误删唯一旧副本。
-          await this.writeText(lastGood + '.applied', content, true);
+          await this.writeText(lastGood + '.applied', content, true, true);
           if (await fileIo.readText(lastGood + '.applied') !== content) throw new Error(I18n.t('subscription_rollback_failed'));
-          await this.writeText(lastGood, previous, true);
+          await this.writeText(lastGood, previous, true, true);
           if (await fileIo.readText(lastGood) !== previous) {
             throw new Error(I18n.t('subscription_rollback_failed'));
           }
@@ -808,9 +1016,9 @@ export class ProfileRepository {
           if (await fileIo.readText(this.profilePath(current.uid)) !== content) {
             throw new Error(I18n.t('subscription_rollback_failed'));
           }
-          if (store.current === current.uid) {
+          if (wasCurrent) {
             reloadAttempted = true;
-            await ensureCoreProfile(this.context as common.UIAbilityContext, current.uid, true, false, leaseToken);
+            await ensureCoreProfile(this.context as common.UIAbilityContext, current.uid, true, false, leaseToken, nextVersion);
           }
         }
         current.lastCheckAt = checkedAt;
@@ -823,10 +1031,31 @@ export class ProfileRepository {
         if (transactionId.length > 0) {
           try { await this.clearCommittedSnapshot(current); }
           catch (_) { /* 已提交内容绝不回滚：展示层由磁盘+提交身份显示清理待处理。 */ }
+        } else if (hadCommittedSnapshot) {
+          try { await this.clearCommittedSnapshot(current); }
+          catch (_) { /* 已提交检查结果；保留待清理快照，下次展示为待清理。 */ }
+        }
+        const outcome = current as ProfileUpdateOutcome;
+        outcome.updateSucceeded = true;
+        outcome.updateContentChanged = !unchanged;
+        outcome.updateWasCurrent = wasCurrent;
+        outcome.updateEventPublished = false;
+        if (!unchanged && wasCurrent) {
+          outcome.updateEventPublished = this.publishCurrentProfileChange();
         }
         return current;
       } catch (error) {
         if (committed) throw error as Error;
+        if (validationFailure !== null) {
+          // 外部暂时不可用：不改索引/检查时间，保留旧正文与救援副本，稍后可重试。
+          if (validationFailure.transient) throw validationFailure;
+          // 内容无效：记录失败检查结果，但绝不删除已有的救援/事务数据，也不提交新正文。
+          original.lastCheckAt = checkedAt;
+          original.lastCheckResult = 'failed-retained';
+          store.profiles = store.profiles.map((item: Profile) => item.uid === current.uid ? original : item);
+          try { await this.saveIndex(store); } catch (_) { throw new Error(I18n.t('subscription_rollback_failed') + ' [' + validationFailure.errorKind + ']'); }
+          throw validationFailure;
+        }
         // 文件写入可能已 unlink 旧正文后抛错，不能靠“函数返回成功”判断是否修改过。
         let restored = true;
         if (writeAttempted) {
@@ -839,7 +1068,7 @@ export class ProfileRepository {
           }
           try { restored = await fileIo.readText(this.profilePath(current.uid)) === previous; }
           catch (_) { restored = false; }
-          if (restored && reloadAttempted && store.current === current.uid) {
+          if (restored && reloadAttempted && wasCurrent) {
             try { await ensureCoreProfile(this.context as common.UIAbilityContext, current.uid, true, false, leaseToken); }
             catch (_) { restored = false; }
           }
@@ -848,14 +1077,14 @@ export class ProfileRepository {
         original.lastCheckResult = restored ? 'failed-retained' : 'rollback-failed';
         store.profiles = store.profiles.map((item: Profile) => item.uid === current.uid ? original : item);
         try { await this.saveIndex(store); } catch { restored = false; }
-        if (restored) {
+        if (restored && !hadCommittedSnapshot) {
           await this.removeQuietly(lastGood);
           if (!(await this.exists(lastGood))) {
             await this.removeQuietly(lastGood + '.commit');
             await this.removeQuietly(lastGood + '.applied');
           }
         }
-        throw new Error(I18n.t(restored ? 'subscription_failed_retained' : 'subscription_rollback_failed'));
+        throw new Error(I18n.t(restored && groupLoss ? 'subscription_group_loss' : restored ? 'subscription_failed_retained' : 'subscription_rollback_failed'));
       }
 
       }, 0, automatic);
@@ -934,14 +1163,14 @@ export class ProfileRepository {
           const size = new util.TextEncoder().encodeInto(entry.content).byteLength;
           total += size;
           if (size > MAX_CONFIG_SIZE || total > 24 * 1024 * 1024) throw new Error(I18n.t('profile_repo_too_large'));
-          const content = await this.normalizeSubscription(entry.content);
           const uid = this.newUid();
+          const content = await this.normalizeSubscription(entry.content, uid, '');
           const imported: Profile = { uid, name: p.name, type: p.type, file: uid + '.yaml',
             url: p.type === ProfileType.Remote ? p.url : undefined, desc: p.desc,
             updated: p.updated, pinnedAt: p.pinnedAt, proxySelected: p.proxySelected, desktopRuleOverride: p.desktopRuleOverride, desktopConfigOverride: p.desktopConfigOverride, extra: p.extra, autoUpdate: false };
           if (imported.type === ProfileType.Remote) this.ensureSubscriptionUrl(imported.url ?? '', true);
           staged.push(uid);
-          await this.writeText(this.profilesDir + '/restore.pending', JSON.stringify(staged), true);
+          await this.writeText(this.profilesDir + '/restore.pending', JSON.stringify(staged), true, true);
           await this.writeProfileContent(uid, content);
           next.profiles.push(imported);
           if (!next.current && p.uid === snapshot.current) next.current = uid;
@@ -949,6 +1178,8 @@ export class ProfileRepository {
         if (!next.current) next.current = next.profiles[0].uid;
         if (beforeCommit) await beforeCommit();
         await this.saveIndex(next);
+        // 恢复会整体替换配置库与当前选择；恢复前发起的节点选择不得落到恢复后的配置。
+        profileSwitchEpoch++;
       } catch (error) {
         for (const uid of staged) await this.removeQuietly(this.profilePath(uid));
         await this.removeQuietly(this.profilesDir + '/restore.pending');
@@ -965,7 +1196,7 @@ export class ProfileRepository {
             await this.removeQuietly(path + '.retired');
           }
         }
-        try { await this.writeText(this.backupIndexPath, JSON.stringify(next), true); } catch (_) { /* main index committed */ }
+        try { await this.writeText(this.backupIndexPath, JSON.stringify(next), true, true); } catch (_) { /* main index committed */ }
       }
     });
   }
@@ -975,8 +1206,10 @@ export class ProfileRepository {
     if (!store.profiles.some((profile: Profile) => profile.uid === uid)) {
       throw new Error(I18n.t('profile_repo_not_found'));
     }
+    const changed = store.current !== uid;
     store.current = uid;
     await this.saveIndex(store);
+    if (changed) profileSwitchEpoch++;
   }
 
   /** 编辑配置元数据。远程配置可同时修改订阅地址，本地配置只修改名称与备注。 */
@@ -1027,13 +1260,80 @@ export class ProfileRepository {
   }
 
   /** 保存某个配置中代理组的节点选择，防止重载配置时回到默认节点。 */
-  private async setProxySelectionInternal(uid: string, groupName: string, proxyName: string): Promise<void> {
+  private async setProxySelectionInternal(uid: string, groupName: string, proxyName: string,
+    expectedIdentity?: ProxySelectionIdentity | null,
+    verifyKernelIdentity?: ((expected: ProxySelectionIdentity) => Promise<boolean>) | null,
+    leaseToken: number = 0, invokedSwitchEpoch: number = profileSwitchEpoch): Promise<void> {
+    const identity = expectedIdentity;
+    if (identity === undefined || identity === null || typeof identity !== 'object' ||
+      typeof uid !== 'string' || uid.length === 0 || identity.profileId !== uid ||
+      typeof identity.configVersion !== 'string' || identity.configVersion.length === 0 ||
+      typeof identity.runtimeToken !== 'string' || identity.runtimeToken.length === 0 ||
+      typeof identity.configRevision !== 'number' || !Number.isFinite(identity.configRevision) ||
+      identity.configRevision < 0) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH');
+    }
+    if (typeof verifyKernelIdentity !== 'function' || typeof this.profileContentVersion !== 'function') {
+      throw new Error('CONFIG_IDENTITY_MISMATCH');
+    }
+    const assertLease = (): void => {
+      if (typeof ownsProfileLease === 'function' && !ownsProfileLease(leaseToken)) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+    };
+    const assertSwitchCurrent = (store: ProfileStoreData | null): void => {
+      if (profileSwitchEpoch !== invokedSwitchEpoch) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      if (store !== null && store.current !== uid) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    };
+    const versionMatches = async (): Promise<boolean> => {
+      try {
+        const version = await this.profileContentVersion(uid);
+        return typeof version === 'string' && version.length > 0 && version === identity.configVersion;
+      } catch (_) {
+        return false;
+      }
+    };
+    const kernelMatches = async (): Promise<boolean> => {
+      try {
+        return (await verifyKernelIdentity(identity)) === true;
+      } catch (_) {
+        return false;
+      }
+    };
+    // 整个校验与落盘都在独占配置租约内进行。所有会改变内核运行身份或当前配置的
+    // 入口都使用同一租约串行化，因此最后一次内核确认与索引提交之间不会插入合法的
+    // 模式重载/配置切换；每次异步读取后仍复查正文版本、内核身份与切换代次。
+    assertLease();
+    assertSwitchCurrent(null);
+    if (!(await versionMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    if (!(await kernelMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    if (!(await versionMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    assertLease();
+    assertSwitchCurrent(null);
     const store = await this.listInternal();
+    assertLease();
+    assertSwitchCurrent(store);
     const profile = store.profiles.find((item: Profile) => item.uid === uid);
     if (!profile) {
       throw new Error(I18n.t('profile_repo_not_found'));
     }
-    const selected: Record<string, string> = profile.proxySelected ?? {};
+    // 对磁盘快照、正文版本和内核身份做最终成对确认；最后一次版本读取之后
+    // 必须仍有内核校验兜底，防止异步正文读取期间身份已轮换。
+    if (!(await versionMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    assertLease();
+    assertSwitchCurrent(store);
+    if (!(await kernelMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    if (!(await versionMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    assertLease();
+    assertSwitchCurrent(store);
+    if (!(await kernelMatches())) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    // 所有校验通过后才构造新的选择字典，避免提前污染共享 profile 或嵌套对象。
+    assertLease();
+    assertSwitchCurrent(store);
+    const existingSelected = profile.proxySelected ?? {};
+    const selected: Record<string, string> = {};
+    const keys = Object.keys(existingSelected);
+    for (let i = 0; i < keys.length; i++) selected[keys[i]] = existingSelected[keys[i]];
     selected[groupName] = proxyName;
     profile.proxySelected = selected;
     await this.saveIndex(store);
@@ -1045,11 +1345,13 @@ export class ProfileRepository {
     const removed = store.profiles.filter((item: Profile) => item.uid === profile.uid);
     store.retiredTrafficProfiles = recordRetiredTrafficProfiles(store.retiredTrafficProfiles, removed, Date.now());
     store.profiles = store.profiles.filter((item: Profile) => item.uid !== profile.uid);
-    if (store.current === profile.uid) {
+    const currentChanged = store.current === profile.uid;
+    if (currentChanged) {
       store.current = store.profiles.length > 0 ? store.profiles[0].uid : '';
     }
     // 先保存索引再删文件：中途崩溃最多留下一个孤立 yaml，不会出现“索引里有、文件没了”。
     await this.saveIndex(store);
+    if (currentChanged) profileSwitchEpoch++;
     const path = this.profilePath(profile.uid);
     if (await this.exists(path)) {
       try {
@@ -1064,12 +1366,25 @@ export class ProfileRepository {
     await this.ensureDirectory();
     // 同样先读索引再写 YAML：避免 list() 把尚未登记的新文件当成孤立配置重建索引。
     const store = await this.listInternal();
-    await this.writeProfileContent(profile.uid, content);
-    store.profiles.push(profile);
-    if (store.current.length === 0) {
-      store.current = profile.uid;
+    const target = this.profilePath(profile.uid);
+    const existedBefore = await this.exists(target);
+    try {
+      await this.writeProfileContent(profile.uid, content);
+      store.profiles.push(profile);
+      const selectedFirst = store.current.length === 0;
+      if (selectedFirst) {
+        store.current = profile.uid;
+      }
+      await this.saveIndex(store);
+      if (selectedFirst) profileSwitchEpoch++;
+    } catch (error) {
+      // 索引未提交时本事务新建的正文不得留下成为孤立 YAML；已有文件/其他配置不动。
+      if (!existedBefore) {
+        await this.removeQuietly(target);
+        await this.removeQuietly(`${target}.tmp`);
+      }
+      throw error as Error;
     }
-    await this.saveIndex(store);
   }
 
   /**
@@ -1127,14 +1442,17 @@ export class ProfileRepository {
    * 不把完整响应读进内存后再判断大小；错误信息不包含带凭据或 token 的 URL。
    * 先用标准 Clash UA；若响应内容不是可用配置，再依次尝试备用 UA。
    */
-  private async download(url: string): Promise<string> {
+  private async download(url: string, profileId: string = '', configVersion: string = '',
+    validateInCore: boolean = true): Promise<string> {
     let firstContentError: Error | undefined = undefined;
     for (let i = 0; i < SUBSCRIPTION_USER_AGENTS.length; i++) {
       const content = await this.requestSubscription(url, SUBSCRIPTION_USER_AGENTS[i]);
       try {
         // 在 try 内等待异步 YAML 校验，失败时才能继续尝试下一个 UA。
-        return await this.normalizeSubscription(content);
+        return await this.normalizeSubscription(content, profileId, configVersion, validateInCore);
       } catch (error) {
+        // 内核/供应商暂时不可用不是正文格式问题，换 UA 也无效，立即按外部因素向上传播。
+        if (error instanceof SubscriptionUpdateError && error.transient) throw error as Error;
         const contentError = error instanceof Error ? error : new Error(String(error));
         if (firstContentError === undefined) {
           firstContentError = contentError;
@@ -1241,20 +1559,34 @@ export class ProfileRepository {
   }
 
   /** 订阅正文可能是 Clash YAML，也可能是（base64 编码的）分享链接列表，后者先转成 YAML。 */
-  private async normalizeSubscription(content: string): Promise<string> {
+  private async normalizeSubscription(content: string, profileId: string = '', configVersion: string = '',
+    validateInCore: boolean = true): Promise<string> {
     if (content.length === 0) {
       throw new Error(I18n.t('profile_content_empty'));
     }
     if (content.length > MAX_CONFIG_SIZE) {
       throw new Error(I18n.t('profile_repo_too_large'));
     }
-    if (isShareLinkPayload(content)) {
-      return convertShareLinks(content).yaml;
+    let normalized = content;
+    const convertedFromShareLinks = isShareLinkPayload(content);
+    if (convertedFromShareLinks) {
+      normalized = convertShareLinks(content).yaml;
     }
-    const responseIssue = subscriptionResponseIssue(content);
+    const responseIssue = subscriptionResponseIssue(normalized);
     if (responseIssue.length > 0) throw new Error(responseIssue);
-    await this.validateConfigContent(content);
-    return content;
+    if (!convertedFromShareLinks) {
+      await this.validateConfigContent(normalized);
+    }
+    if (validateInCore) {
+      const verdict = await this.validateForCommit(normalized, profileId, configVersion, false, 0);
+      if (!verdict.valid) {
+        const kind = verdict.errorKind.length > 0 ? verdict.errorKind : (verdict.transient ? 'provider_unavailable' : 'invalid');
+        const detail = verdict.message.length > 0 ? verdict.message : kind;
+        const base = verdict.transient ? I18n.t('subscription_failed_retained') : I18n.t('profile_repo_invalid_yaml', detail);
+        throw new SubscriptionUpdateError(base + ' [' + kind + ']', kind, verdict.transient);
+      }
+    }
+    return normalized;
   }
 
   /** 解析真实 YAML 结构，不再用字符串包含判断；空壳/注释掉的假关键字都会被拒绝。 */
@@ -1337,20 +1669,74 @@ export class ProfileRepository {
     }
   }
 
-  /** 只允许 rename 成功后写入完成；requiredSync=true 时在关闭前 fsync。 */
-  private async writeText(path: string, content: string, requiredSync: boolean = false): Promise<void> {
-    let file: fileIo.File | undefined = undefined;
+  /**
+   * 按 UTF-8 实际字节完整写入并确认 close 成功；requiredSync=true 时在全部字节落盘后 fsync。
+   * atomic=true 时先写同目录临时文件，完整持久化后再 rename 发布，失败不触碰已有正式文件。
+   */
+  private async writeText(path: string, content: string, requiredSync: boolean = false,
+    atomic: boolean = false): Promise<void> {
     try {
-      file = await fileIo.open(path,
-        fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-      await fileIo.write(file.fd, content);
-      if (requiredSync) {
-        await fileIo.fsync(file.fd);
+      if (!atomic) {
+        await this.writeTextFile(path, content, requiredSync);
+        return;
+      }
+      const temporary = `${path}.tmp-write`;
+      try {
+        await this.writeTextFile(temporary, content, requiredSync);
+        try {
+          await fileIo.rename(temporary, path);
+        } catch (renameError) {
+          if ((renameError as BusinessError).code !== 13900015) {
+            throw renameError as Error;
+          }
+          // 个别文件系统不允许 rename 覆盖已有文件：先保留回退副本，再替换，失败恢复。
+          const rollback = `${path}.tmp-rollback`;
+          let hadTarget = false;
+          try {
+            if (await this.exists(path)) {
+              await fileIo.copyFile(path, rollback);
+              hadTarget = true;
+              await fileIo.unlink(path);
+            }
+            await fileIo.rename(temporary, path);
+          } catch (fallbackError) {
+            if (hadTarget) {
+              let restored = false;
+              try {
+                if (await this.exists(rollback)) {
+                  await fileIo.copyFile(rollback, path);
+                  restored = true;
+                }
+              } catch (_) { /* 保留回退副本，绝不谎报成功 */ }
+              if (restored) await this.removeQuietly(rollback);
+            }
+            throw fallbackError as Error;
+          }
+          if (hadTarget) await this.removeQuietly(rollback);
+        }
+      } catch (writeError) {
+        await this.removeQuietly(temporary);
+        throw writeError as Error;
       }
     } catch (error) {
       throw new Error(I18n.t('profile_repo_write_failed', (error as Error).message));
+    }
+  }
+
+  private async writeTextFile(path: string, content: string, requiredSync: boolean): Promise<void> {
+    let file: fileIo.File | undefined = undefined;
+    let closed = false;
+    try {
+      file = await fileIo.open(path,
+        fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      await writeProfileAllBytes(file.fd, encodeProfileUtf8(content));
+      if (requiredSync) {
+        await fileIo.fsync(file.fd);
+      }
+      await fileIo.close(file);
+      closed = true;
     } finally {
-      if (file) {
+      if (file && !closed) {
         await this.closeFile(file);
       }
     }
@@ -1440,6 +1826,7 @@ export class ProfileRepository {
     if (store.profiles.length > 0 &&
       !store.profiles.some((profile: Profile) => profile.uid === store.current)) {
       store.current = store.profiles[0].uid;
+      profileSwitchEpoch++;
       return true;
     }
     return false;

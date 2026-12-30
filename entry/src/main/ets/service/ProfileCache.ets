@@ -41,6 +41,11 @@ async function sourceKey(uid: string, content: string): Promise<string> {
   return digest(VERSION + '\n' + uid + '\n' + content);
 }
 
+/** Same content identity used by parsed/display caches and native config validation. */
+export async function profileContentKey(uid: string, content: string): Promise<string> {
+  return sourceKey(uid, content);
+}
+
 async function readEntry(path: string, key: string, limit: number): Promise<string> {
   if (!key) return '';
   try {

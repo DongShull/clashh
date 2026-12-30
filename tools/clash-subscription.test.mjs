@@ -7,7 +7,7 @@ const leaseState={ token:0, next:1 };
 const tryAcquireProfileLease=()=>leaseState.token ? 0 : (leaseState.token=leaseState.next++);
 const ownsProfileLease=t=>t!==0&&leaseState.token===t;
 const releaseProfileLease=t=>{if(ownsProfileLease(t))leaseState.token=0};
-const leaseScope='const inspectConfigContentAsync=async v=>({valid:typeof v==="string"&&v.length>0&&v!=="bad"});const tryAcquireProfileLease=lease.tryAcquireProfileLease;const ownsProfileLease=lease.ownsProfileLease;const releaseProfileLease=lease.releaseProfileLease;';
+const leaseScope='const inspectConfigContentAsync=async v=>({valid:typeof v==="string"&&v.length>0&&v!=="bad",groupCount:v==="grouped-old"?4:0});const validateConfigInCore=async (_context,content,profileId,configVersion)=>{const valid=typeof content==="string"&&content.length>0&&content!=="bad"&&typeof profileId==="string"&&profileId.length>0&&typeof configVersion==="string"&&configVersion.length>0;return {valid,errorKind:valid?"":"invalid",message:valid?"":"invalid fixture content",transient:false};};const tryAcquireProfileLease=lease.tryAcquireProfileLease;const ownsProfileLease=lease.ownsProfileLease;const releaseProfileLease=lease.releaseProfileLease;';
 const lease={tryAcquireProfileLease,ownsProfileLease,releaseProfileLease};
 const policy=stripTypeScriptTypes(read('service/SubscriptionPolicy.ets').replace(/export /g,''));
 const {parseSubscriptionQuota,ProfileOperationQueue,shouldCheckSubscription}=new Function(policy+';return {parseSubscriptionQuota,ProfileOperationQueue,shouldCheckSubscription}')();
@@ -27,9 +27,9 @@ test('FIFO mutations survive a failure',async()=>{
  await Promise.allSettled([q.run(async()=>{seen.push(1);throw Error()}),q.run(async()=>seen.push(2))]);
  assert.deepEqual(seen,[1,2]);
 });
-function fixture(loadFails=false,indexFails=false){
+function fixture(loadFails=false,indexFails=false,oldBody="old"){
  const source=read('service/ProfileRepository.ets').replace(/^import[\s\S]*?;\n/gm,'').replace(/export /g,'');
- let body='old',loads=0,saves=0;const files=new Map();
+ let body=oldBody,loads=0,saves=0;const files=new Map();
  const Repository=new Function('lease','ProfileOperationQueue','I18n','ProfileType','fileIo','ensureCoreProfile','isProfileRestoreInProgress','inspectSubscriptionUrl',
  leaseScope+stripTypeScriptTypes(source)+';return ProfileRepository;')(
  lease,ProfileOperationQueue,{t:k=>k},{Remote:'remote',Local:'local'},{readText:async p=>p.endsWith('.yaml')?body:files.get(p),unlink:async p=>files.delete(p)},
@@ -390,3 +390,5 @@ test('index commit that throws after persistence cannot misclassify rolled-back 
  await assert.rejects(f.repository.cleanupLastGood('p'),/cleanup_failed/);
  assert.equal(f.files.get('/fixture/profiles/p.yaml.last-good'),'old');
 });
+
+test('remote update losing all existing proxy groups retains old body before load',async()=>{ const f=fixture(false,false,'grouped-old'); await assert.rejects(f.repository.update({uid:'p'}),/subscription_group_loss/); assert.equal(f.get().body,'grouped-old'); assert.equal(f.get().loads,0); assert.equal(f.get().profile.lastCheckResult,'failed-retained'); });

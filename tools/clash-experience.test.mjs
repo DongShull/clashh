@@ -94,9 +94,15 @@ test('logs observer serializes stop then resume rather than letting stale stop w
   assert.equal(page.observing,true);
 });
 
-test('about release notes point to the tracked public release-notes directory', () => {
+test('tool-page release notes point to the tracked public release-notes directory', () => {
   const about = read('pages/AboutPage.ets');
-  assert.match(about, /experience_changelog[^\n]*\/tree\/main\/docs\/release-notes/);
-  assert.doesNotMatch(about, /\/blob\/main\/CHANGELOG\.md/);
+  const more = read('pages/MorePage.ets');
+  assert.doesNotMatch(about, /experience_changelog|PrivacyPolicyLink|experience_provenance/);
+  assert.match(about, /experience_source[^\n]*CLASHH_SOURCE/);
+  assert.match(more, /experience_changelog[^\n]*route: 'changelog'/);
+  assert.match(more, /\/tree\/main\/docs\/release-notes/);
+  assert.match(more, /privacy_title[^\n]*route: 'privacy'/);
+  assert.match(more, /pushUrl\(\{ url: 'pages\/PrivacyPolicy' \}\)/);
+  assert.doesNotMatch(more, /\/blob\/main\/CHANGELOG\.md/);
   assert.ok(readFileSync(new URL('../docs/release-notes/v0.2.0.md', import.meta.url), 'utf8').length > 0);
 });

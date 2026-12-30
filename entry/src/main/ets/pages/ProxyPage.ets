@@ -64,12 +64,15 @@ export struct ProxyPage {
     } else {
       // 离开代理页就停止轮询/重绘；回来时由 refresh 重新对齐。
       this.stopDelayTicker();
+      this.vm.cancelRefresh();
       this.vm.cancelDelayTests();
     }
   }
 
   aboutToDisappear(): void {
     this.stopDelayTicker();
+    this.vm.onChange = null;
+    this.vm.cancelRefresh();
     this.vm.cancelDelayTests();
   }
 
@@ -123,7 +126,7 @@ export struct ProxyPage {
 
   private async selectProxy(groupName: string, proxyName: string): Promise<void> {
     try {
-      await this.vm.selectProxy(groupName, proxyName);
+      if (!(await this.vm.selectProxy(groupName, proxyName))) return;
       this.toast(I18n.t('proxy_selected', proxyName));
     } catch (error) {
       // 内核/持久化失败时 selection 未被改动；统一补上本地化的失败前缀。
@@ -136,7 +139,7 @@ export struct ProxyPage {
   /** 失败提示原因且保留旧模式；成功后立即更新本页数据、桌面卡片与首页出口。 */
   private async setMode(mode: string): Promise<void> {
     try {
-      await this.vm.setMode(mode);
+      if (!(await this.vm.setMode(mode))) return;
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       void refreshAllCards(context, false);
     } catch (error) {

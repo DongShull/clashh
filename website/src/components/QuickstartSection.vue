@@ -103,7 +103,7 @@ function onStepKeydown(event, index) {
           <p class="kicker">怎么安装</p>
           <h2 id="quickstart-title" class="section-title">手机与平板安装</h2>
           <p class="section-lead">
-            手机与平板使用 v0.3.1（Build 1000014）。从发布页获取未签名构建，或按指南从源码构建。使用鸿蒙电脑请前往<a class="quickstart__doc" href="#desktop">电脑邀测</a>。
+            手机、平板与电脑统一为 v0.4.1（Build 1000016）。从发布页获取未签名构建，或按指南从源码构建。使用鸿蒙电脑请前往<a class="quickstart__doc" href="#desktop">电脑邀测</a>。
           </p>
           <ul class="quickstart__req" aria-label="安装前需要准备">
             <li v-for="item in requirements" :key="item">{{ item }}</li>
@@ -112,7 +112,7 @@ function onStepKeydown(event, index) {
         <div class="quickstart__actions">
           <a class="btn btn--ghost" :href="MOBILE_RELEASE" target="_blank" rel="noopener noreferrer">
             <AppIcon name="github" :size="17" />
-            获取 v0.3.1
+            获取 v0.4.1
           </a>
           <a class="quickstart__doc" :href="DOCS.build" target="_blank" rel="noopener noreferrer">
             安装指南

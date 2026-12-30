@@ -2,12 +2,15 @@ import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 // MorePage：工具页主体及其内部子导航。Dock 由最外层 Index 统一持有。
 //
 // v0.2.0 重组：诊断优先——连接详情 / 请求记录 / 日志 / 资源归入“诊断”组并置顶；
-// 设置与关于收拢为“应用”组。路由名（ToolRoute）保持不变，外部深链接与卡片
+// 设置与备份归入“应用”组；关于、更新记录、隐私政策归入末尾的“应用信息”组。原有路由名不变，外部深链接与卡片
 // router 行为不受影响。
 // 约定：DNS / 端口 / 国内直连只在设置页中维护，工具页各子页
 // 不再重复；流量总览归首页，本页不设流量入口。桌面卡片与后台通知由系统侧保持，
-// 本页不做占位开关，只在页脚说明状态入口。
+// 本页不做占位开关。
 
+import { common } from '@kit.AbilityKit';
+import { I18n } from 'proxy_core';
+import { showClashToast } from '../common/ClashPopup';
 import { PageFade } from '../common/PageTransition';
 import { immersiveRootTitle, observeDestinationVisibility, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
 import { ConnectionsPage } from './ConnectionsPage';
@@ -21,7 +24,7 @@ import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
 
 // 工具子页路由名：冻结，保证后退栈与深链接兼容。
-type ToolRoute = 'connections' | 'logs' | 'requests' | 'resources' | 'settings' | 'about' | 'backup';
+type ToolRoute = 'connections' | 'logs' | 'requests' | 'resources' | 'settings' | 'about' | 'backup' | 'privacy' | 'changelog';
 
 // 入口项
 interface MoreItem {
@@ -65,7 +68,15 @@ export struct MorePage {
       items: [
         { icon: $r('sys.symbol.gearshape_fill'), title: $r('app.string.settings_page_title'), desc: $r('app.string.tools_settings_desc'), route: 'settings' },
         { icon: $r('sys.symbol.archivebox_fill'), title: $r('app.string.backup_title'), desc: $r('app.string.backup_entry_description'), route: 'backup' },
-        { icon: $r('sys.symbol.info_circle_fill'), title: $r('app.string.about_title'), desc: $r('app.string.tools_about_desc'), route: 'about' },
+      ]
+    },
+    {
+      key: 'information',
+      title: $r('app.string.settings_group_about'),
+      items: [
+        { icon: $r('sys.symbol.info_circle_fill'), title: $r('app.string.about_title'), desc: $r('app.string.tools_empty_desc'), route: 'about' },
+        { icon: $r('sys.symbol.doc_text'), title: $r('app.string.experience_changelog'), desc: $r('app.string.tools_empty_desc'), route: 'changelog' },
+        { icon: $r('sys.symbol.lock_fill'), title: $r('app.string.privacy_title'), desc: $r('app.string.tools_empty_desc'), route: 'privacy' },
       ]
     }
   ];
@@ -107,11 +118,6 @@ export struct MorePage {
               this.ToolGroup(group)
             }, (group: MoreGroup) => group.key)
           }
-          Text($r('app.string.tools_footer'))
-            .fontSize(11)
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .padding({ left: 4, top: 4 })
         }
         .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
           right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
@@ -160,12 +166,26 @@ export struct MorePage {
     } else if (name === 'resources') {
       ResourcesPage({ pageOpacity: this.pageFade.opacityFor(name) })
     } else if (name === 'settings') {
-      SettingsPage({ pageOpacity: this.pageFade.opacityFor(name),
-        onOpenAbout: () => { this.pathStack.pushPathByName('about', null); } })
+      SettingsPage({ pageOpacity: this.pageFade.opacityFor(name) })
     } else if (name === 'backup') {
       BackupPage({ pageOpacity: this.pageFade.opacityFor(name) })
     } else if (name === 'about') {
       AboutPage({ pageOpacity: this.pageFade.opacityFor(name) })
+    }
+  }
+
+  private async openEntry(route: ToolRoute): Promise<void> {
+    try {
+      if (route === 'privacy') {
+        await this.getUIContext().getRouter().pushUrl({ url: 'pages/PrivacyPolicy' });
+      } else if (route === 'changelog') {
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        await context.openLink('https://github.com/LanceC417/clashh/tree/main/docs/release-notes', { appLinkingOnly: false });
+      } else {
+        this.pathStack.pushPathByName(route, null);
+      }
+    } catch (_) {
+      showClashToast(this.getUIContext(), I18n.t('experience_link_failed'));
     }
   }
 
@@ -177,13 +197,13 @@ export struct MorePage {
       }.width('100%').height(64).padding(14).borderRadius(0)
         .backgroundColor(Color.Transparent).focusable(true)
         .accessibilityText(item.title).accessibilityDescription(item.desc)
-        .onClick(() => { this.pathStack.pushPathByName(item.route, null); })
+        .onClick(() => { void this.openEntry(item.route); })
     } else {
       Row() {
         this.EntryContent(item)
       }.padding(14).width('100%')
         .accessibilityText(item.title).accessibilityDescription(item.desc)
-        .onClick(() => { this.pathStack.pushPathByName(item.route, null); })
+        .onClick(() => { void this.openEntry(item.route); })
     }
   }
 
@@ -193,7 +213,9 @@ export struct MorePage {
       SymbolGlyph(item.icon).fontSize(21).fontColor([$r('app.color.brand')])
       Column({ space: 2 }) {
         Text(item.title).fontSize(15).fontColor($r('sys.color.font_primary'))
-        Text(item.desc).fontSize(11).fontColor($r('sys.color.font_secondary'))
+        if (item.route !== 'about' && item.route !== 'changelog' && item.route !== 'privacy') {
+          Text(item.desc).fontSize(11).fontColor($r('sys.color.font_secondary'))
+        }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('sys.color.font_secondary')])
     }

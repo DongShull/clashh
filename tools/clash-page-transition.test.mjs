@@ -7,8 +7,8 @@ const read = file => readFileSync(new URL('../entry/src/main/ets/' + file + '.et
 const code = read('common/PageTransition').replace(/^import .*;|^@Observed/gm, '').replace(/export /g, '');
 const operations = { PUSH: 1, POP: 2, REPLACE: 3 };
 const curve = { EaseInOut: 'ease' };
-const { PageFade, PAGE_FADE_MS } = new Function('NavigationOperation', 'Curve',
-  stripTypeScriptTypes(code) + ';return {PageFade,PAGE_FADE_MS};')(operations, curve);
+const { PageFade, PAGE_FADE_MS, TAB_FADE_MS } = new Function('NavigationOperation', 'Curve',
+  stripTypeScriptTypes(code) + ';return {PageFade,PAGE_FADE_MS,TAB_FADE_MS};')(operations, curve);
 
 test('push and back fade only the upper destination, and finish with the system animation', () => {
   const fade = new PageFade();
@@ -19,7 +19,8 @@ test('push and back fade only the upper destination, and finish with the system 
     for (const entering of [true, false]) {
       let finished = false, finish;
       const context = { animateTo(options, apply) {
-        assert.ok(options.duration >= 300);
+        assert.equal(options.duration, 320);
+        assert.equal(options.duration, PAGE_FADE_MS);
         assert.equal(options.curve, curve.EaseInOut);
         assert.equal(fade.opacityFor(upper.name), entering ? 0 : 1);
         assert.equal(fade.opacityFor(lower.name), 1);
@@ -44,11 +45,11 @@ test('push and back fade only the upper destination, and finish with the system 
 test('rapid tab changes ignore delayed completion of the previous fade', () => {
   const page = read('pages/Index');
   const method = page.slice(page.indexOf('  private switchTab('), page.indexOf('  /** 使用系统 Symbol'));
-  const Fixture = new Function('Curve','PAGE_FADE_MS',stripTypeScriptTypes('class Fixture {'+method+'}') +
-    ';return Fixture;')(curve, PAGE_FADE_MS);
+  const Fixture = new Function('Curve','TAB_FADE_MS',stripTypeScriptTypes('class Fixture {'+method+'}') +
+    ';return Fixture;')(curve, TAB_FADE_MS);
   const callbacks = [];
   const instance = Object.assign(new Fixture(), { currentIndex:0, paintedIndex:0, outgoingIndex:-1, switchEpoch:0,
-    getUIContext:()=>({ animateTo(options, apply) { callbacks.push(options.onFinish); apply(); } }) });
+    getUIContext:()=>({ animateTo(options, apply) { assert.equal(options.duration, 160); assert.equal(options.duration, TAB_FADE_MS); callbacks.push(options.onFinish); apply(); } }) });
   instance.switchTab(1);
   instance.switchTab(2);
   instance.switchTab(2);

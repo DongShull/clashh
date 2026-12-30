@@ -1,9 +1,11 @@
+import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { AppearanceChoice } from '../components/AppearanceChoice';
 import { showClashToast, showClashDialog, clashDialogMaterial, clashDialogWidth } from '../common/ClashPopup';
 // SettingsPage：设置页，使用原生 Navigation 栈式标题栏。
 
 import { immersiveRootTitle, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
+import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -11,8 +13,9 @@ import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
 import { promptAction, window, uiMaterial } from '@kit.ArkUI';
 import { ClashClient, ClashClientState, I18n, RpcMethod } from 'proxy_core';
+import { acquireProfileLeaseWait, releaseProfileLease } from '../service/ProfileOperationLease';
 
-type SettingAction = 'language' | 'theme' | 'dns' | 'port' | 'domestic' | 'about';
+type SettingAction = 'language' | 'theme' | 'dns' | 'port' | 'domestic';
 
 interface SettingsEditorArgs {
   title: string;
@@ -84,7 +87,6 @@ const SETTINGS_COPY_KEYS: string[] = [
   'settings_group_general',
   'settings_group_appearance',
   'settings_group_advanced',
-  'settings_group_about',
   'settings_item_language',
   'settings_item_theme',
   'ip_auto',
@@ -92,7 +94,6 @@ const SETTINGS_COPY_KEYS: string[] = [
   'settings_item_dns',
   'settings_item_port',
   'settings_item_domestic',
-  'about_title',
   'settings_language_zh',
   'settings_follow_system',
   'settings_theme_light',
@@ -101,7 +102,6 @@ const SETTINGS_COPY_KEYS: string[] = [
   'settings_off',
   'settings_domestic_current_invalid',
   'settings_domestic_rule_valid',
-  'experience_settings_hint',
   'settings_pick_language',
   'settings_pick_theme',
   'settings_dns_title',
@@ -124,7 +124,8 @@ const SETTINGS_COPY_KEYS: string[] = [
 export struct SettingsPage {
   @Prop pageOpacity: number = 1;
   private destinationTitle: NavigationTitleOptions = immersiveRootTitle();
-  onOpenAbout: () => void = () => {};
+  @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
+  private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
   @State language: string = 'auto';
   @State private pageCopy: Record<string, string> = {};
   @StorageLink('ClashH.localeEpoch') @Watch('onPageLocaleChanged') private localeEpoch: number = 0;
@@ -225,7 +226,6 @@ export struct SettingsPage {
       case 'dns': this.openDnsEditor(); break;
       case 'port': this.openPortEditor(); break;
       case 'domestic': this.toggleDomesticDirect(); break;
-      case 'about': this.onOpenAbout(); break;
     }
   }
 
@@ -463,8 +463,41 @@ export struct SettingsPage {
       return;
     }
     try {
-      await this.client.request(RpcMethod.SetOptionState,
-        [JSON.stringify({ domesticDirect: this.domesticDirect })], 30000);
+      let settingsLease = 0;
+      if (typeof acquireProfileLeaseWait === 'function') {
+        settingsLease = await acquireProfileLeaseWait(30000);
+        if (settingsLease === 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      try {
+        let rawIdentity = '';
+        try {
+          rawIdentity = await this.client.request(RpcMethod.QueryTunnelState, [], 5000);
+        } catch (error) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH: ' + (error as Error).message);
+        }
+        let identityJson = '';
+        try {
+          const parsed = JSON.parse(rawIdentity) as Record<string, Object> | null;
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('CONFIG_IDENTITY_MISMATCH');
+          }
+          const profileId = typeof parsed['profileId'] === 'string' ? parsed['profileId'] as string : '';
+          const configVersion = typeof parsed['configVersion'] === 'string' ? parsed['configVersion'] as string : '';
+          const runtimeToken = typeof parsed['runtimeToken'] === 'string' ? parsed['runtimeToken'] as string : '';
+          const revisionRaw = parsed['configRevision'];
+          const configRevision = typeof revisionRaw === 'number' && Number.isSafeInteger(revisionRaw) &&
+            revisionRaw >= 0 ? revisionRaw : -1;
+          if (profileId.length === 0 || configVersion.length === 0 || runtimeToken.length === 0 ||
+            configRevision < 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+          identityJson = JSON.stringify({ profileId, configVersion, configRevision, runtimeToken });
+        } catch (_) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+        await this.client.request(RpcMethod.SetOptionState,
+          [JSON.stringify({ domesticDirect: this.domesticDirect }), false, identityJson], 30000);
+      } finally {
+        if (settingsLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(settingsLease);
+      }
       this.toast(label + modeHint);
     } catch (error) {
       this.domesticDirect = previousValue;
@@ -478,10 +511,41 @@ export struct SettingsPage {
       return;
     }
     try {
-      await this.client.request(RpcMethod.SetOptionState, [JSON.stringify({
-        mixedPort: Number(this.mixedPort),
-        dns: this.customDns
-      })]);
+      let settingsLease = 0;
+      if (typeof acquireProfileLeaseWait === 'function') {
+        settingsLease = await acquireProfileLeaseWait(30000);
+        if (settingsLease === 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      try {
+        let rawIdentity = '';
+        try {
+          rawIdentity = await this.client.request(RpcMethod.QueryTunnelState, [], 5000);
+        } catch (error) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH: ' + (error as Error).message);
+        }
+        let identityJson = '';
+        try {
+          const parsed = JSON.parse(rawIdentity) as Record<string, Object> | null;
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('CONFIG_IDENTITY_MISMATCH');
+          }
+          const profileId = typeof parsed['profileId'] === 'string' ? parsed['profileId'] as string : '';
+          const configVersion = typeof parsed['configVersion'] === 'string' ? parsed['configVersion'] as string : '';
+          const runtimeToken = typeof parsed['runtimeToken'] === 'string' ? parsed['runtimeToken'] as string : '';
+          const revisionRaw = parsed['configRevision'];
+          const configRevision = typeof revisionRaw === 'number' && Number.isSafeInteger(revisionRaw) &&
+            revisionRaw >= 0 ? revisionRaw : -1;
+          if (profileId.length === 0 || configVersion.length === 0 || runtimeToken.length === 0 ||
+            configRevision < 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+          identityJson = JSON.stringify({ profileId, configVersion, configRevision, runtimeToken });
+        } catch (_) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+        await this.client.request(RpcMethod.SetOptionState,
+          [JSON.stringify({ mixedPort: Number(this.mixedPort), dns: this.customDns }), false, identityJson], 30000);
+      } finally {
+        if (settingsLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(settingsLease);
+      }
     } catch (error) {
       this.toast(I18n.t('settings_apply_core_failed', (error as Error).message));
     }
@@ -520,15 +584,13 @@ export struct SettingsPage {
         if (!this.domesticDirect) return this.pageText('settings_off');
         return this.runtimeMode === 'global' || this.runtimeMode === 'direct' ?
           this.pageText('settings_domestic_current_invalid') : this.pageText('settings_domestic_rule_valid');
-      case 'about':
-        return '';
     }
   }
 
   // 固定设置项直接声明，避免 ForEach 的旧对象被复用导致语言和选择值不刷新。
   build() {
     NavDestination() {
-      Column() {
+      Stack({ alignContent: Alignment.Top }) {
         List({ space: 10 }) {
           ListItem() {
             Column({ space: 6 }) {
@@ -545,35 +607,35 @@ export struct SettingsPage {
               this.GroupTitle('settings_group_advanced')
               Column({ space: 0 }) {
                 Row({ space: 12 }) {
-                  Column({ space: 4 }) {
-                    Text(this.pageText('ip_auto')).fontSize(15).fontColor($r('sys.color.font_primary'))
-                    Text(this.pageText('ip_auto_hint')).fontSize(12).fontColor($r('sys.color.font_secondary'))
-                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                  SymbolGlyph($r('sys.symbol.network_acceleration')).fontSize(21).fontColor([$r('app.color.brand')])
+                  Text(this.pageText('ip_auto')).fontSize(15).fontColor($r('sys.color.font_primary'))
+                    .layoutWeight(1)
                   Toggle({ type: ToggleType.Switch, isOn: this.autoCheckExitIp })
                     .accessibilityText(this.pageText('ip_auto'))
                     .onChange((enabled: boolean) => { this.autoCheckExitIp = enabled; })
                 }.width('100%').padding(14)
                 Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
+                AppReleaseNotice({ controls: true })
+                Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.wifi_router_fill'), 'settings_item_dns', 'dns')
+                Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.connection'), 'settings_item_port', 'port')
+                Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.network_acceleration'), 'settings_item_domestic', 'domestic')
-              }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(12).clip(true)
-              Text(this.pageText('experience_settings_hint')).fontSize(12)
-                .width('100%').padding({ left: 4, right: 4 }).fontColor($r('sys.color.font_secondary'))
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }
-          ListItem() {
-            Column({ space: 6 }) {
-              this.GroupTitle('settings_group_about')
-              Column({ space: 0 }) {
-                this.SettingRow($r('sys.symbol.info_circle_fill'), 'about_title', 'about')
               }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(12).clip(true)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
         }
-        .padding({ left: 12, right: 12, bottom: 24 }).contentStartOffset(ROOT_TITLE_HEIGHT + 12)
-        .width('100%').constraintSize({ maxWidth: 840 }).layoutWeight(1).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
-      }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+        .padding({ left: 12, right: 12 })
+        .contentStartOffset(ROOT_TITLE_HEIGHT + this.scrollInsets.top + 12)
+        .contentEndOffset(this.scrollInsets.bottom + 24)
+        .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent).constraintSize({ maxWidth: 840 })
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        .clipContent(ContentClipMode.BOUNDARY)
+        .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
+        .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
+      }.width('100%').height('100%')
+        .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureSafe(area); })
     }
     .title(this.pageText('settings_page_title'), this.destinationTitle)
     .opacity(this.pageOpacity)

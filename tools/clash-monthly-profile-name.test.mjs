@@ -33,7 +33,7 @@ test('actual repository deletion persists latest name in same index commit rathe
  const source=read('service/ProfileRepository.ets');
  const start=source.indexOf('  private async deleteInternal('),end=source.indexOf('  private async saveNewProfile(',start);
  const code=source.slice(start,end).trim().replace('private async deleteInternal(', 'async function deleteInternal(');
- const deleted=new Function('recordRetiredTrafficProfiles','fileIo','return '+stripTypeScriptTypes(code))(recordRetiredTrafficProfiles,{unlink:async()=>{}});
+ const deleted=new Function('recordRetiredTrafficProfiles','fileIo','let profileSwitchEpoch=0;return '+stripTypeScriptTypes(code))(recordRetiredTrafficProfiles,{unlink:async()=>{}});
  let saved;
  const vm={listInternal:async()=>({current:'old-uid',profiles:[{uid:'old-uid',name:'Renamed'},{uid:'new-uid',name:'Renamed'}]}),
  saveIndex:async store=>saved=structuredClone(store),

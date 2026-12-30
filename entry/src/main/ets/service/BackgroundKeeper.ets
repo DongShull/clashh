@@ -231,7 +231,7 @@ class BackgroundKeeper {
    *
    * 系统默认文案是「正在运行数据传输任务，删除通知后任务将停止」——
    * 这句话既暴露实现细节，又在明示「删了我就停」，用户看到就想划。
-   * 换成「ClashH 代理已连接」这类信息性文案后，锁屏上那条就没那么碍眼了。
+   * 换成「ClashBorbo 代理已连接」这类信息性文案后，锁屏上那条就没那么碍眼了。
    *
    * 官方要求：更新长时任务通知必须用申请时返回的 notificationId、
    * LIVE_VIEW 渠道 + NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW 内容类型，
@@ -243,7 +243,7 @@ class BackgroundKeeper {
       return;
     }
     try {
-      const title = this.exit ? 'ClashH · ' + this.exit : I18n.t('live_notice_title');
+      const title = this.exit ? 'ClashBorbo · ' + this.exit : I18n.t('live_notice_title');
       const text = rates || I18n.t('live_notice_text');
       if (this.lastNotice === title + text && Date.now() - this.lastPublished < NOTICE_REFRESH_INTERVAL_MS) return;
       // downloadTemplate 会把 data.fileName 直接渲染成正文那行，

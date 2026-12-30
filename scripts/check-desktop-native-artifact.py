@@ -32,27 +32,33 @@ PINNED_GO_TOOLCHAIN_VERSION = "go1.26.5"
 # Advancing either requires a reviewed edit here (plus rebuilding/revalidating).
 PINNED_INPUTS = {
     "kernel/patches/0001-request-notify.patch": "e3d714c8a20a51c826ba0322547365fbef873ac88c56a6ca8381e093497426de",
+    "kernel/patches/0002-provider-cache-isolation.patch": "c9326130467f1d2191bac46eb1890bbfb8d0bad9b7b8e2b5b329fa64d76ba8a3",
     "kernel/upstream.sh": "2973874e9ea9443af52238187851e25742f0e85bbc99de6264484a7ac06c38c3",
     "proxy_core/src/flclash/build.sh": "30b3510afb47d017ef64f178af536cee1eab456c4da60aeb3b6597dbe5597549",
-    "proxy_core/src/flclash/common.go": "ed07fb29b9ecab2ddc769bf7d2b0c72524ed25b2fe1e825b33210fd5c5e0f85f",
-    "proxy_core/src/flclash/constant.go": "9fda18bd53a42846b9a99c25e5231eeb23190649a5115b6da41336c3fc50fb09",
+    "proxy_core/src/flclash/common.go": "92d23d264e458b4093c55f6a3d3f821f49f6f0d30248ef475078824e3aa7b107",
+    "proxy_core/src/flclash/constant.go": "5c0e47fa8f853b0e00e6eb4c962a2e8b788df181cd91d42d4223befa70d70581",
+    "proxy_core/src/flclash/config_staging.go": "6c2fb32fb16c6497340e92db04b99962e1e9fe038f2c67a83e3be29f50ab8f41",
+    "proxy_core/src/flclash/config_update.go": "2407f142cfa49d68438baf4f7d1525bd2a33ccdbe7858fddf632b16acf80a9b2",
     "proxy_core/src/flclash/dns_settings.go": "46d6af279e82e066260c03ce881d32e37816f9a93c2b5bd732e0f1fe4138578d",
     "proxy_core/src/flclash/fd_waiter.go": "6725c79fbdbe70ffa3e703dde8ce69a5cdb60c6ae5dbf7d9e2e8fc3b887d12da",
     "proxy_core/src/flclash/go.mod": "7f14ab3f73512331fff3f584ac280d9455da0898a67cc58e1fbaa34ec88cbfd5",
     "proxy_core/src/flclash/go.sum": "244cc07e7823fc7d0b87023d9794e95c61d4a97d96d5e38b148e90ac4ca35d16",
-    "proxy_core/src/flclash/hub.go": "bb3744b13ffbffe853e4d3b634107453078003c1af86411792f92e861505c8c7",
-    "proxy_core/src/flclash/init_core.sh": "b38bf7053e77d61f1ff5197a3626f6d0e1b0634d83a825afdb14b0a2f707d16b",
-    "proxy_core/src/flclash/ipc.go": "d53a80c676deb85acaa423b98953f77b010c99f1364d8a2bc809e5ed851e3d6d",
+    "proxy_core/src/flclash/hub.go": "07f36d5f54187c9ec6070131231b3de89e01d3e16e8778ad5882223a845e47a1",
+    "proxy_core/src/flclash/init_core.sh": "4eb863f1ff0e0090d8012c6c48811ede1c27d3ca10db7bd1c74e65dea3b630d8",
+    "proxy_core/src/flclash/ipc.go": "02b88f68b002f55d1d111dc6dec5b7d31635f2d05aa4d9f7f9d9d83dafb9b806",
     "proxy_core/src/flclash/lib_linux.go": "8d3fe57297219a2f93ecfcf9991a164dfa8655f3abd018e213202ca57f774545",
     "proxy_core/src/flclash/libflclash.go": "d43a487423ec56d75b698048329dcbbd9a4b574a2afee741aea6cd34b2420b27",
     "proxy_core/src/flclash/listeners.go": "b1110b897a63bf2c6b23e39632a5c424d70f74ca19c4e0db1321ac8b0688cb35",
     "proxy_core/src/flclash/log_ring.go": "ed645ee7000dbf9ee39263b54ab6e3da3f31548d9cf0e75808d0a2a302a43efd",
-    "proxy_core/src/flclash/main_cgo.go": "13487eb99495eb4c5eb353590e733ddf96045a2994cdd7d97a0ab59e158e8e9e",
+    "proxy_core/src/flclash/main_cgo.go": "b233fbc76d5ecc913b63c38c24eceefd2ae616e74129b63fe374e8719fac575e",
     "proxy_core/src/flclash/prepare_ohos_tun_overlay.py": "bda76f6daac42ea4d3224f9992448555f023ce6bd57baeca83c12cf449cc3d08",
     "proxy_core/src/flclash/probe_result.go": "4699441863eab1a405ff2befb7c87e217c4f57fdeb4e0b75dd4ef79ff47d24c9",
     "proxy_core/src/flclash/profile_runtime.go": "fb1d484df50a6c4333ff7f8e68c154b37ec0e978b724d0f54d24a15ecc9c1d8b",
-    "proxy_core/src/flclash/provider_runtime.go": "e558988594f18f56c56c9e56afbc67c656248736821243929a84c7d8bcb43ab3",
+    "proxy_core/src/flclash/provider_cache_cleanup.go": "ea2f42b8619016d657838910d8ee5664f00b90b73801560ee0c64914b5824ad5",
+    "proxy_core/src/flclash/provider_runtime.go": "39e516747e14e00874cc17f730df6a52bfa4340c861f4f0fcfa16cfade1ae1e8",
+    "proxy_core/src/flclash/proxy_change.go": "f8d26517aededcd2dac6c69dfb7a43e447f6e826d2dd72935a2783f6d92b917a",
     "proxy_core/src/flclash/pure_contracts.go": "2ce67c393fc4fbe090f40630c68f7dc20fe7f0db2628ddfe0849136f98e8f069",
+    "proxy_core/src/flclash/runtime_identity.go": "c5c6c4f91f2b9516c202532b92f8bfe81986414b85334436367e5fe8845d9d4b",
     "proxy_core/src/flclash/socket_protection.go": "a9281c878f90b89e708f49eda773318d2977d9463dfe2df6d37e800d662375bd",
     "proxy_core/src/flclash/socket_protection_ohos.go": "747cf60aba4576b35bfec74e678df0158c8e9ac0979cc70ebbba5e2be582e189",
     "proxy_core/src/flclash/startup_failure.go": "c72a836967fcada9caa7c1f0d59115279b31dc5180fbee76d6a0e610a397836d",
@@ -63,9 +69,10 @@ PINNED_INPUTS = {
     "proxy_core/src/flclash/tun/tun_host.go": "5f24ecd9b84ef91015c7fd9364496368f95a75a02f19efb7cca574d9e1b871f8",
     "proxy_core/src/flclash/tunprobe/diag.go": "fe74a56b5b029e55a500bb2ac89fd1a330098c909c70162ba06e3adcbe84ff95",
     "proxy_core/src/flclash/tunprobe/dial_error.go": "d5d5408158a30a5d42a56d726837a7f315a44593240066a81d1af6e52dd6fad5",
-    "proxy_core/src/flclash/tunprobe/dns.go": "ca687fcaa2217047712dafcd7e166f28437ea897e0bf4b9b3d2ed33fb385fd54"
+    "proxy_core/src/flclash/tunprobe/dns.go": "ca687fcaa2217047712dafcd7e166f28437ea897e0bf4b9b3d2ed33fb385fd54",
+    "proxy_core/src/flclash/validation.go": "1dda4e86a3b876f9b346c7a3f65133ae636f5535fd778258167b04ed43ae1786",
 }
-PINNED_BINARY_SHA256 = "edb0ea0c03992f89bd1c8c154ec2a4b82f5f47490df949e74d60c73a8e9d5242"
+PINNED_BINARY_SHA256 = "819bc8b0052e5acec6b6688bf18b6a8e2be0db946d9a57b9cc2373267b717f3c"
 
 INPUT_ROOTS = ("proxy_core/src/flclash", "kernel")
 # Explicit build-input rule: Go/embedded CGO sources and build recipes/manifests.

@@ -15,7 +15,13 @@ import {
   defaultDnsConfig, defaultTunConfig, normalizeSnifferConfig, withDefaults
 } from '../utils/ConfigDefaults';
 import { VpnMutationQueue } from '../service/VpnMutationQueue';
+import {
+  CONFIG_STAGING_THRESHOLD,
+  writeConfigStagingFile,
+  deleteConfigStagingFile
+} from '../service/ConfigStaging';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
+import { LiveTrafficTrend, validLiveRates } from '../common/LiveTrafficTrend';
 import { pushVpnGoneToForms } from '../service/CardDisconnectPush';
 import { applyDomesticDirectRules } from '../service/DomesticDirectRules';
 import { parseRuntimeProxySnapshot, resolveGlobalExit } from '../service/GlobalExitPolicy';
@@ -58,6 +64,8 @@ const closeConnections: () => boolean = Native.closeConnections;
 const closeConnection: (connectionId: string) => boolean = Native.closeConnection;
 const getExternalProviders: () => string = Native.getExternalProviders;
 const updateExternalProvider: ((name: string) => Promise<string>) | undefined = Native.updateExternalProvider;
+const updateExternalProviderWithIdentity: ((name: string, identity?: string) => Promise<string>) | undefined = Native.updateExternalProvider;
+const getRuntimeIdentity: (() => string) | undefined = Native.getRuntimeIdentity;
 const getVpnOptions: () => string = Native.getVpnOptions;
 const getVersion: () => string = Native.getVersion;
 const getMemory: () => Promise<string> = Native.getMemory;
@@ -77,6 +85,25 @@ const DEFAULT_TEST_URL = 'https://www.gstatic.com/generate_204';
 interface ChangeProxyRequest {
   'group-name': string;
   'proxy-name': string;
+  'profile-id'?: string;
+  'config-version'?: string;
+  'config-revision'?: number;
+  'runtime-token'?: string;
+}
+
+interface RuntimeIdentityData {
+  profileId: string;
+  configVersion: string;
+  configRevision: number;
+  runtimeToken: string;
+}
+
+interface RuntimeIdentityPayload {
+  status?: string;
+  profileId?: string;
+  configVersion?: string;
+  configRevision?: number;
+  runtimeToken?: string;
 }
 
 interface DelayRequest {
@@ -109,6 +136,8 @@ interface TunnelStateResponse {
   localStartedAt?: number;
   localMixedPort?: number;
   configRevision?: number;
+  configVersion?: string;
+  runtimeToken?: string;
 }
 
 interface LocalProxyStateResponse {
@@ -131,6 +160,10 @@ interface ProxiesEnvelope {
   matchTarget: string;
   proxies: Record<string, Object>;
   mode: string;
+  profileId?: string;
+  configVersion?: string;
+  configRevision?: number;
+  runtimeToken?: string;
 }
 
 interface CoreVersionResponse {
@@ -161,6 +194,8 @@ interface ConfigExtendedParams {
 
 interface UpdateConfigRequest {
   'profile-id': string;
+  'config-version': string;
+  'config-revision': number;
   config: Record<string, Object | undefined>;
   params: ConfigExtendedParams;
 }
@@ -187,6 +222,8 @@ interface ConfigStatusResult {
   status?: string;
   error?: string;
   message?: string;
+  errorKind?: string;
+  transient?: boolean;
 }
 
 /** 内核返回的稳定中文错误码/文本在 ArkTS 边界按当前语言替换。 */
@@ -258,8 +295,13 @@ function localizeCoreError(message: string): string {
 function localizeConfigResult(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as ConfigStatusResult;
-    if (parsed.status === 'invalid' && typeof parsed.error === 'string') {
+    if (parsed !== null && typeof parsed === 'object' && parsed.status === 'invalid' && typeof parsed.error === 'string') {
+      // 仅本地化 error，显式保留 Go 返回的 errorKind/transient（含 provider_unavailable）。
+      const errorKind = parsed.errorKind;
+      const transient = parsed.transient;
       parsed.error = localizeCoreError(parsed.error);
+      if (typeof errorKind === 'string') parsed.errorKind = errorKind;
+      if (typeof transient === 'boolean') parsed.transient = transient;
       return JSON.stringify(parsed);
     }
   } catch (_) {
@@ -394,6 +436,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   private localStartedAt: number = 0;
   private localMixedPort: number = 0;
   private trafficSessionAnchor: SessionAnchor | null = null;
+  private liveTrafficTrend: LiveTrafficTrend | undefined = undefined;
   private optionState: OptionState = {};
   private loadedProfileId: string = '';
   private monthlyTraffic: MonthlyTrafficRecorder;
@@ -406,6 +449,8 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   /** 内核当前实际生效的代理模式，供 UI 展示，避免把默认值误当成真实值。 */
   private currentMode: string = '';
   private profileCacheKey: string = '';
+  private loadedConfigVersion: string = '';
+  private loadedRuntimeToken: string = '';
   private matchTarget: string = '';
   private configRevision: number = 0;
   private appliedConfigRequest: string = '';
@@ -511,6 +556,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       this.running = false;
       this.startedAt = 0;
       this.trafficSessionAnchor = null;
+      this.liveTrafficTrend = undefined;
       AppState.setCoreRunning(false);
     }
     await super.stopVpn();
@@ -606,32 +652,176 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.SetOptionState:
       case RpcMethod.SetSystemDns:
       case RpcMethod.ChangeProxy:
+      case RpcMethod.UpdateProvider:
         return true;
       default:
         return false;
     }
   }
 
+  /** 读取新内核导出的运行态身份；旧 so 没有该导出或响应异常时返回 null。 */
+  private readNativeRuntimeIdentity(): RuntimeIdentityData | null {
+    if (typeof getRuntimeIdentity !== 'function') return null;
+    try {
+      const raw = getRuntimeIdentity();
+      if (typeof raw !== 'string' || raw.length === 0) return null;
+      const parsed = JSON.parse(raw) as RuntimeIdentityPayload;
+      if (parsed === null || typeof parsed !== 'object' || parsed.status !== 'ok') return null;
+      if (typeof parsed.profileId !== 'string' || typeof parsed.configVersion !== 'string' ||
+        typeof parsed.runtimeToken !== 'string') return null;
+      const revision = typeof parsed.configRevision === 'number' &&
+        Number.isSafeInteger(parsed.configRevision) && parsed.configRevision >= 0 ? parsed.configRevision : 0;
+      return {
+        profileId: parsed.profileId,
+        configVersion: parsed.configVersion,
+        configRevision: revision,
+        runtimeToken: parsed.runtimeToken
+      };
+    } catch (error) {
+      console.warn(TAG, '读取内核运行身份失败: ' + (error as Error).message);
+      return null;
+    }
+  }
+
+  /** 优先采用内核实际身份（若导出存在且已初始化），否则退回本地维护的身份字段。 */
+  private currentRuntimeIdentity(): RuntimeIdentityData {
+    const native = this.readNativeRuntimeIdentity();
+    if (native !== null && native.runtimeToken.length > 0) {
+      if (native.profileId.length > 0) this.loadedProfileId = native.profileId;
+      if (native.configVersion.length > 0) this.loadedConfigVersion = native.configVersion;
+      this.loadedRuntimeToken = native.runtimeToken;
+      this.configRevision = native.configRevision;
+      this.profileCacheKey = this.loadedConfigVersion;
+      return {
+        profileId: this.loadedProfileId,
+        configVersion: this.loadedConfigVersion,
+        configRevision: this.configRevision,
+        runtimeToken: this.loadedRuntimeToken
+      };
+    }
+    return {
+      profileId: this.loadedProfileId,
+      configVersion: this.loadedConfigVersion,
+      configRevision: this.configRevision,
+      runtimeToken: this.loadedRuntimeToken
+    };
+  }
+
+  private parseMutationIdentity(raw: Object | undefined): RuntimeIdentityData | null {
+    if (raw === undefined || raw === null) return null;
+    let record: Record<string, Object> | null = null;
+    try {
+      if (typeof raw === 'string') {
+        const parsed = JSON.parse(raw as string) as Object;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        record = parsed as Record<string, Object>;
+      } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+        record = raw as Record<string, Object>;
+      } else {
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+    if (record === null) return null;
+    const profileId = typeof record['profileId'] === 'string' ? record['profileId'] as string : '';
+    const configVersion = typeof record['configVersion'] === 'string' ? record['configVersion'] as string : '';
+    const runtimeToken = typeof record['runtimeToken'] === 'string' ? record['runtimeToken'] as string : '';
+    if (profileId.length === 0 || configVersion.length === 0 || runtimeToken.length === 0) return null;
+    let configRevision = -1;
+    const rawRevision = record['configRevision'];
+    if (rawRevision !== undefined && rawRevision !== null) {
+      if (typeof rawRevision !== 'number' || !Number.isSafeInteger(rawRevision as number) ||
+        (rawRevision as number) < 0) return null;
+      configRevision = rawRevision as number;
+    }
+    return { profileId: profileId, configVersion: configVersion,
+      configRevision: configRevision, runtimeToken: runtimeToken };
+  }
+
+  /** SetOptionState 等受保护操作要求完整四字段（含非负 configRevision）。 */
+  private parseStrictRuntimeIdentity(raw: Object | undefined): RuntimeIdentityData | null {
+    const identity = this.parseMutationIdentity(raw);
+    if (identity === null || identity.configRevision < 0) return null;
+    return identity;
+  }
+
+  private verifyMutationIdentity(identity: RuntimeIdentityData | null): RuntimeIdentityData {
+    if (identity === null) throw new Error('CONFIG_IDENTITY_MISMATCH');
+    const current = this.currentRuntimeIdentity();
+    if (current.profileId.length === 0 || current.configVersion.length === 0 ||
+      current.runtimeToken.length === 0 || identity.profileId !== current.profileId ||
+      identity.configVersion !== current.configVersion ||
+      identity.runtimeToken !== current.runtimeToken ||
+      (identity.configRevision >= 0 && identity.configRevision !== current.configRevision)) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH');
+    }
+    return current;
+  }
+
+  private assertRuntimeIdentityUnchanged(expected: RuntimeIdentityData): void {
+    const current = this.currentRuntimeIdentity();
+    if (current.profileId !== expected.profileId || current.configVersion !== expected.configVersion ||
+      current.runtimeToken !== expected.runtimeToken || current.configRevision !== expected.configRevision) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH');
+    }
+  }
+
+  private mutationIdentityJson(identity: RuntimeIdentityData): string {
+    return JSON.stringify({
+      profileId: identity.profileId,
+      configVersion: identity.configVersion,
+      configRevision: identity.configRevision,
+      runtimeToken: identity.runtimeToken
+    });
+  }
+
+  private captureLiveTrafficTrend(): void {
+    if (!this.running) return;
+    try {
+      const rates = validLiveRates(getTraffic());
+      if (rates !== undefined) this.liveTrafficTrend?.observe(rates, Date.now());
+    } catch (_) {
+      // Missing samples remain gaps, never disrupt the existing monthly timer or the tunnel.
+    }
+  }
+
+  private queryLiveTrafficWithHistory(): string {
+    const raw = getTraffic();
+    const rates = validLiveRates(raw);
+    if (rates === undefined) return raw;
+    if (this.running) this.liveTrafficTrend?.observe(rates, Date.now());
+    return JSON.stringify({ up: rates.up, down: rates.down,
+      trendSessionId: this.running ? this.trafficSessionAnchor?.sessionId ?? '' : '',
+      trend: this.running ? this.liveTrafficTrend?.snapshot() ?? [] : [] });
+  }
+
   private async dispatch(client: socket.LocalSocketConnection, request: RpcRequest): Promise<string> {
     // 说明：这里只做分发，性能相关的时间戳在各分支里按需打印。
     switch (request.method) {
       case RpcMethod.QueryTrafficNow:
-        return getTraffic();
-      case RpcMethod.QueryTunnelState:
+        return request.params[0] === 'with-history' ? this.queryLiveTrafficWithHistory() : getTraffic();
+      case RpcMethod.QueryTunnelState: {
         // 首页已经查询系统网卡。独立返回扩展自身状态，不把同一系统快照重复计为两份证据。
+        const identity = this.currentRuntimeIdentity();
         if (request.params[0] === 'core-only') {
-          return JSON.stringify({ running: this.running, localRunning: this.localListenerRunning });
+          return JSON.stringify({ running: this.running, localRunning: this.localListenerRunning,
+            profileId: identity.profileId, configVersion: identity.configVersion,
+            configRevision: identity.configRevision, runtimeToken: identity.runtimeToken });
         }
         const systemVpnActive = await isOwnVpnActive();
         return JSON.stringify({
           running: this.running && systemVpnActive !== false,
-          profileId: this.loadedProfileId,
+          profileId: identity.profileId,
+          configVersion: identity.configVersion,
           optionsSig: this.loadedOptionsSig,
-          configRevision: this.configRevision,
+          configRevision: identity.configRevision,
+          runtimeToken: identity.runtimeToken,
           localRunning: this.localListenerRunning,
           localStartedAt: this.localListenerRunning ? this.localStartedAt : 0,
           localMixedPort: this.localListenerRunning ? this.localMixedPort : 0
         } as TunnelStateResponse);
+      }
       case RpcMethod.StartLocalProxy:
         return await this.startLocalProxy();
       case RpcMethod.StopLocalProxy:
@@ -644,26 +834,42 @@ export class ClashVpnServiceImpl extends ClashVpnService {
         return getExternalProviders();
       case RpcMethod.UpdateProvider: {
         const providerName = this.stringParam(request, 0, I18n.t('rpc_param_proxy'));
-        if (typeof updateExternalProvider !== 'function') {
+        if (typeof updateExternalProvider !== 'function' || typeof updateExternalProviderWithIdentity !== 'function') {
           throw new Error('updateExternalProvider unavailable');
         }
-        const updateResult: string = await updateExternalProvider(providerName);
+        const expectedIdentity = this.verifyMutationIdentity(
+          this.parseMutationIdentity(request.params[1] as Object | undefined));
+        const identityJson = this.mutationIdentityJson(expectedIdentity);
+        const updateResult: string = identityJson.length > 0
+          ? await (updateExternalProviderWithIdentity as (name: string, identity?: string) => Promise<string>)(providerName, identityJson)
+          : await updateExternalProvider(providerName);
+        this.assertRuntimeIdentityUnchanged(expectedIdentity);
         if (updateResult.length > 0) {
           throw new Error(updateResult);
         }
         return '{"status":"ok"}';
       }
-      case RpcMethod.ChangeProxy:
+      case RpcMethod.ChangeProxy: {
+        const expectedIdentity = this.verifyMutationIdentity(
+          this.parseMutationIdentity(request.params[2] as Object | undefined));
+        const groupName = this.stringParam(request, 0, I18n.t('rpc_param_group'));
+        const proxyName = this.stringParam(request, 1, I18n.t('rpc_param_proxy'));
         const changeResult: string = await changeProxy(JSON.stringify({
-          'group-name': this.stringParam(request, 0, I18n.t('rpc_param_group')),
-          'proxy-name': this.stringParam(request, 1, I18n.t('rpc_param_proxy'))
+          'group-name': groupName,
+          'proxy-name': proxyName,
+          'profile-id': expectedIdentity.profileId,
+          'config-version': expectedIdentity.configVersion,
+          'config-revision': expectedIdentity.configRevision,
+          'runtime-token': expectedIdentity.runtimeToken
         } as ChangeProxyRequest)) as string;
         // ClashBox 内核成功时返回空字符串，失败时返回错误文本。
         // 不转成 RPC 错误的话，UI 会误以为已切换。
         if (changeResult.length > 0) {
           throw new Error(changeResult);
         }
+        this.assertRuntimeIdentityUnchanged(expectedIdentity);
         return '{"status":"ok"}';
+      }
       case RpcMethod.HealthCheck: {
         const groupName = request.params.length > 1 && typeof request.params[1] === 'string'
           ? request.params[1] as string
@@ -699,8 +905,13 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.StopClash:
         await this.stopVpn();
         return '{"status":"ok"}';
-      case RpcMethod.ValidConfig:
-        return localizeConfigResult(await validateConfig(this.stringParam(request, 0, I18n.t('rpc_param_config'))));
+      case RpcMethod.ValidConfig: {
+        // 透传 params[0]：新版是 {content,profileId,configVersion} JSON，旧版仍是原始 YAML。
+        const rawConfig = request.params.length > 0 && request.params[0] !== undefined
+          ? (typeof request.params[0] === 'string' ? request.params[0] as string : JSON.stringify(request.params[0]))
+          : '';
+        return localizeConfigResult(await validateConfig(rawConfig));
+      }
       case RpcMethod.Reset:
         this.captureMonthlyTraffic();
         resetTraffic();
@@ -719,6 +930,33 @@ export class ClashVpnServiceImpl extends ClashVpnService {
         const optionState = this.stringParam(request, 0, I18n.t('rpc_param_options'));
         const options = JSON.parse(optionState) as OptionState;
         this.validateDesktopOptions(options);
+        // 第二个参数为 true 时表示「调用方马上会自己 Load」，
+        // 不要在这里顺手重载一次，否则连接流程会连做两次配置解析（实测多花 1.3s）。
+        const skipReload = request.params.length > 1 && request.params[1] === true;
+        const hasIdentityParam = request.params.length > 2 &&
+          request.params[2] !== undefined && request.params[2] !== null;
+        let providedIdentity: RuntimeIdentityData | null = null;
+        if (hasIdentityParam) {
+          providedIdentity = this.parseStrictRuntimeIdentity(request.params[2]);
+          if (providedIdentity === null) throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+        const currentIdentity = this.currentRuntimeIdentity();
+        const hasLoaded = currentIdentity.profileId.length > 0 ||
+          currentIdentity.runtimeToken.length > 0 || this.loadedProfileId.length > 0;
+        const modifiesConfigSemantics = options.mode !== undefined ||
+          options.mixedPort !== undefined || options.domesticDirect !== undefined ||
+          options.mtu !== undefined;
+        const shouldReload = !skipReload && this.coreInitialized &&
+          this.loadedProfileId.length > 0 && modifiesConfigSemantics;
+        let verifiedIdentity: RuntimeIdentityData | null = null;
+        if (providedIdentity !== null) {
+          // 带身份的任何调用（包括 skipReload=true 热更新）必须与当前实际内核身份严格一致。
+          verifiedIdentity = this.verifyMutationIdentity(providedIdentity);
+        } else if (shouldReload || (!skipReload && hasLoaded && modifiesConfigSemantics)) {
+          // skipReload=false 且已加载配置时，重载或配置语义修改必须携带当前身份；
+          // skipReload=true 无身份保留旧热更新语义（不重载，仅走下方运行参数分支）。
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
         if (this.running && deviceInfo.deviceType === '2in1' && options.mtu !== undefined && options.mtu !== (this.optionState.mtu ?? 1400)) throw new Error('DESKTOP_MTU_RECONNECT_REQUIRED');
         const previousState = this.optionState;
         const nextState: OptionState = {
@@ -728,12 +966,6 @@ export class ClashVpnServiceImpl extends ClashVpnService {
           domesticDirect: options.domesticDirect ?? this.optionState.domesticDirect,
           mtu: deviceInfo.deviceType === '2in1' ? (options.mtu ?? this.optionState.mtu) : undefined
         };
-        // 第二个参数为 true 时表示「调用方马上会自己 Load」，
-        // 不要在这里顺手重载一次，否则连接流程会连做两次配置解析（实测多花 1.3s）。
-        const skipReload = request.params.length > 1 && request.params[1] === true;
-        const shouldReload = !skipReload && this.coreInitialized && this.loadedProfileId.length > 0 &&
-          (options.mode !== undefined || options.mixedPort !== undefined ||
-            options.domesticDirect !== undefined || options.mtu !== undefined);
         let stateApplied = false;
         try {
           let inheritedGlobalExit = '';
@@ -743,6 +975,8 @@ export class ClashVpnServiceImpl extends ClashVpnService {
             // 配置默认值，无法再知道用户刚才在规则模式选中的是哪个出口。
             inheritedGlobalExit = await this.resolveGlobalModeSwitch(this.loadedProfileId);
           }
+          // 等待期间若内核身份已被其他操作轮换，必须在写 optionState/重载前拦截。
+          if (verifiedIdentity !== null) this.assertRuntimeIdentityUnchanged(verifiedIdentity);
           this.optionState = nextState;
           stateApplied = true;
           if (shouldReload) {
@@ -795,13 +1029,46 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   private queryProxyGroups(): string {
     const raw: string = getProxies();
     try {
+      const identity = this.currentRuntimeIdentity();
       const parsed = JSON.parse(raw) as Record<string, Object>;
       if (parsed['proxies'] !== undefined) {
         parsed['matchTarget'] = this.matchTarget;
         parsed['profileCacheKey'] = this.profileCacheKey;
+        if (typeof parsed['profileId'] !== 'string' || (parsed['profileId'] as string).length === 0) {
+          parsed['profileId'] = identity.profileId;
+        }
+        if (typeof parsed['configVersion'] !== 'string' || (parsed['configVersion'] as string).length === 0) {
+          parsed['configVersion'] = identity.configVersion;
+        }
+        if (typeof parsed['configRevision'] !== 'number') {
+          parsed['configRevision'] = identity.configRevision;
+        }
+        if (typeof parsed['runtimeToken'] !== 'string' || (parsed['runtimeToken'] as string).length === 0) {
+          parsed['runtimeToken'] = identity.runtimeToken;
+        }
+        const responseProfileId = parsed['profileId'] as string;
+        const responseVersion = parsed['configVersion'] as string;
+        const responseRevision = parsed['configRevision'] as number;
+        const responseToken = parsed['runtimeToken'] as string;
+        if (responseProfileId.length > 0 && responseProfileId === this.loadedProfileId &&
+          responseVersion.length > 0 && responseVersion === this.loadedConfigVersion) {
+          if (responseToken.length > 0) this.loadedRuntimeToken = responseToken;
+          if (responseRevision > 0) this.configRevision = responseRevision;
+          this.profileCacheKey = this.loadedConfigVersion;
+        }
         return JSON.stringify(parsed);
       }
-      return JSON.stringify({ proxies: parsed, profileCacheKey: this.profileCacheKey, matchTarget: this.matchTarget, mode: this.currentMode || 'rule' } as ProxiesEnvelope);
+      const envelope: ProxiesEnvelope = {
+        proxies: parsed,
+        profileCacheKey: this.profileCacheKey,
+        matchTarget: this.matchTarget,
+        mode: this.currentMode || 'rule',
+        profileId: identity.profileId,
+        configVersion: identity.configVersion,
+        configRevision: identity.configRevision,
+        runtimeToken: identity.runtimeToken
+      };
+      return JSON.stringify(envelope);
     } catch (error) {
       console.warn(TAG, '包装代理列表失败: ' + (error as Error).message);
       return raw;
@@ -974,6 +1241,8 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       lap('tunReady');
       this.running = true;
       this.startedAt = Date.now();
+      this.liveTrafficTrend = new LiveTrafficTrend();
+      this.captureLiveTrafficTrend();
       this.lastMonthlyObservation = 0;
       let lastTunDiagnosis: string = '';
       this.monthlyTimer = setInterval(() => {
@@ -986,6 +1255,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
         }
         // No duplicate native query when the foreground already samples the same counter.
         if (Date.now() - this.lastMonthlyObservation >= 1000) this.captureMonthlyTraffic();
+        this.captureLiveTrafficTrend();
       }, 1000);
       AppState.setCoreRunning(true);
       // 会话锚点（m01272）：VPN 启动成功点绑定不可变会话身份与起始计数。
@@ -1005,6 +1275,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
         this.monthlyTimer = -1;
       }
       this.trafficSessionAnchor = null;
+      this.liveTrafficTrend = undefined;
       AppState.setCoreRunning(false);
       await super.stopVpn();
       await this.clearProtectionIfVpnGone();
@@ -1168,7 +1439,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     } else if (desktopRulesEnvelope.length > 0) {
       throw new Error('DESKTOP_RULE_OVERRIDE_UNSUPPORTED');
     }
-    sanitizeSubscriptionConfig(rawConfig, options.mixedPort ?? 0);
+    sanitizeSubscriptionConfig(rawConfig, options.mixedPort ?? 0, profileId);
     // 参考内核并不导出 setState，运行参数应在加载配置时合并，
     // 避免 VPN 扩展因引用不存在的 NAPI 函数而整个加载失败。
     let appliedMode = (options.mode || String(rawConfig['mode'] ?? '')).trim().toLowerCase();
@@ -1250,8 +1521,11 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       'override-dns': !hasOwnDns,
       'test-url': DEFAULT_TEST_URL
     };
+    const nextConfigRevision = this.configRevision + 1;
     const updateRequest: UpdateConfigRequest = {
       'profile-id': profileId,
+      'config-version': profileKey,
+      'config-revision': nextConfigRevision,
       config: rawConfig,
       params
     };
@@ -1267,8 +1541,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       this.monthlySwitchingProfile = true;
     }
     try {
-      const result = await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile, rawConfig['rules']);
-      this.profileCacheKey = profileKey;
+      const result = await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile, rawConfig['rules'], profileKey, nextConfigRevision);
       return result;
     } finally {
       this.monthlySwitchingProfile = false;
@@ -1279,50 +1552,84 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private async applyLoadedConfig(encodedRequest: string, profileId: string, appliedMode: string,
-    lap: (label: string) => void, changingProfile: boolean, rules: Object | undefined): Promise<string> {
-    const result: string = await updateConfig(encodedRequest);
-    lap('nativeUpdate');
-    // 两代内核的成功返回值不同：仓库内 shipped 版返回空串，用本仓库 Go 源码重编后返回
-    // {"status":"valid"}。只把 {"status":"invalid"...} 当失败，两种产物都能跑。
-    if (result.length > 0 && result.indexOf('"status":"invalid"') >= 0) {
-      let detail = result;
-      try {
-        const parsed = JSON.parse(result) as ConfigStatusResult;
-        if (typeof parsed.error === 'string') {
-          detail = localizeCoreError(parsed.error);
+    lap: (label: string) => void, changingProfile: boolean, rules: Object | undefined,
+    profileKey: string = '', nextConfigRevision: number = 0): Promise<string> {
+    let stagingToken = '';
+    let nativeRequest = encodedRequest;
+    let stagingHomeDir = '';
+    try {
+      let threshold = 200000;
+      if (typeof CONFIG_STAGING_THRESHOLD === 'number') threshold = CONFIG_STAGING_THRESHOLD;
+      if (encodedRequest.length > threshold) {
+        stagingHomeDir = this.context !== undefined && typeof this.context.filesDir === 'string' ? this.context.filesDir : '';
+        if (typeof writeConfigStagingFile !== 'function' || stagingHomeDir.length === 0) {
+          throw new Error('CONFIG_STAGING_UNAVAILABLE');
         }
-      } catch (_) {
-        // 保留原始错误文本，便于诊断非 JSON 的内核响应。
+        // Go 契约：暂存文件保存完整 UpdateConfigRequest JSON，信封严格只有 configStaging。
+        stagingToken = await writeConfigStagingFile(stagingHomeDir, encodedRequest);
+        nativeRequest = JSON.stringify({ configStaging: stagingToken });
       }
-      throw new Error(I18n.t('vpn_profile_load_failed', detail));
-    }
-    this.monthlyAppliedProfileId = profileId;
-    if (changingProfile) {
-      const at = Date.now();
-      const baseline = this.readNativeConnectionCounters();
-      this.monthlyTraffic.begin(profileId, baseline, at);
-      this.monthlySwitchingProfile = false;
-    }
-    if (this.optionState.dns !== undefined) {
-      await updateDns(this.optionState.dns);
-    }
-    this.matchTarget = '';
-    if (Array.isArray(rules)) {
-      for (const rule of rules as string[]) {
-        if (typeof rule === 'string' && /^\s*(MATCH|FINAL)\s*,/i.test(rule)) {
-          this.matchTarget = rule.split(',')[1].trim();
-          break;
+      const result: string = await updateConfig(nativeRequest);
+      lap('nativeUpdate');
+      // 两代内核的成功返回值不同：仓库内 shipped 版返回空串，用本仓库 Go 源码重编后返回
+      // {"status":"valid"}。只把 {"status":"invalid"...} 当失败，两种产物都能跑。
+      if (result.length > 0 && result.indexOf('"status":"invalid"') >= 0) {
+        let detail = result;
+        try {
+          const parsed = JSON.parse(result) as ConfigStatusResult;
+          if (typeof parsed.error === 'string') {
+            detail = localizeCoreError(parsed.error);
+          }
+        } catch (_) {
+          // 保留原始错误文本，便于诊断非 JSON 的内核响应。
+        }
+        throw new Error(I18n.t('vpn_profile_load_failed', detail));
+      }
+      this.monthlyAppliedProfileId = profileId;
+      if (changingProfile) {
+        const at = Date.now();
+        const baseline = this.readNativeConnectionCounters();
+        this.monthlyTraffic.begin(profileId, baseline, at);
+        this.monthlySwitchingProfile = false;
+      }
+      if (this.optionState.dns !== undefined) {
+        await updateDns(this.optionState.dns);
+      }
+      this.matchTarget = '';
+      if (Array.isArray(rules)) {
+        for (const rule of rules as string[]) {
+          if (typeof rule === 'string' && /^\s*(MATCH|FINAL)\s*,/i.test(rule)) {
+            this.matchTarget = rule.split(',')[1].trim();
+            break;
+          }
         }
       }
+      this.currentMode = appliedMode;
+      this.loadedProfileId = profileId;
+      this.loadedConfigVersion = profileKey.length > 0 ? profileKey : this.profileCacheKey;
+      this.configRevision = nextConfigRevision > 0 ? nextConfigRevision : this.configRevision + 1;
+      this.loadedRuntimeToken = '';
+      this.profileCacheKey = this.loadedConfigVersion;
+      // 记下这份配置是按哪组运行参数生成的，连接时用它判断能不能跳过重载。
+      this.loadedOptionsSig = optionsSignature(this.optionState);
+      const nativeIdentity = this.readNativeRuntimeIdentity();
+      if (nativeIdentity !== null && nativeIdentity.runtimeToken.length > 0 &&
+        (nativeIdentity.profileId.length === 0 || nativeIdentity.profileId === profileId) &&
+        (nativeIdentity.configVersion.length === 0 || nativeIdentity.configVersion === this.loadedConfigVersion)) {
+        if (nativeIdentity.profileId.length > 0) this.loadedProfileId = nativeIdentity.profileId;
+        if (nativeIdentity.configVersion.length > 0) this.loadedConfigVersion = nativeIdentity.configVersion;
+        if (nativeIdentity.runtimeToken.length > 0) this.loadedRuntimeToken = nativeIdentity.runtimeToken;
+        this.configRevision = nativeIdentity.configRevision;
+        this.profileCacheKey = this.loadedConfigVersion;
+      }
+      this.appliedConfigRequest = encodedRequest;
+      this.appliedDnsOverride = this.optionState.dns ?? '';
+      return '{"status":"ok"}';
+    } finally {
+      if (stagingToken.length > 0 && typeof deleteConfigStagingFile === 'function') {
+        await deleteConfigStagingFile(stagingHomeDir, stagingToken);
+      }
     }
-    this.currentMode = appliedMode;
-    this.loadedProfileId = profileId;
-    // 记下这份配置是按哪组运行参数生成的，连接时用它判断能不能跳过重载。
-    this.loadedOptionsSig = optionsSignature(this.optionState);
-    this.configRevision++;
-    this.appliedConfigRequest = encodedRequest;
-    this.appliedDnsOverride = this.optionState.dns ?? '';
-    return '{"status":"ok"}';
   }
 
   /** 在宽泛国内分类规则之前补国内直连，保留此前的具体域名规则。 */

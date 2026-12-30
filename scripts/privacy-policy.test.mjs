@@ -22,14 +22,14 @@ export const inspect = () => ({ value, persisted, writes });
 }
 
 test('fresh install and stale version remain gated; reading failure is fail-closed', async () => {
-  for (const n of [0, 1, 3]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
-  assert.equal((await harness(2, false, true)).hasAcceptedPrivacy({}), false);
+  for (const n of [0, 1, 2, 4]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
+  assert.equal((await harness(3, false, true)).hasAcceptedPrivacy({}), false);
 });
 test('explicit accept persists current version; re-open is authorized', async () => {
   const h = await harness();
   assert.equal(h.hasAcceptedPrivacy({}), false);
   await h.acceptPrivacy({});
-  assert.deepEqual(h.inspect(), { value: 2, persisted: 2, writes: 1 });
+  assert.deepEqual(h.inspect(), { value: 3, persisted: 3, writes: 1 });
   assert.equal(h.hasAcceptedPrivacy({}), true);
 });
 test('flush rejection leaves the gate closed and can retry', async () => {
@@ -88,7 +88,7 @@ function mockScan({api26=true, camera=true, album=true, capability=true, index=1
   text='https://example.invalid/sub', error, uris=['file://media/Photo/1/test.png']}={}) {
   const page = read('pages/ConfigurationPage.ets');
   const src = page.slice(page.indexOf('  parseScanResult('), page.indexOf('  /** 从链接导入'));
-  const calls = [], toasts = [];
+  const calls = [], toasts = [], externalSyncs = [];
   const ctx = {};
   const scanCore = { ScanType:{QR_CODE:1}, ScanErrorCode:{SCAN_SERVICE_CANCELED:1000500002},
     isDefaultScanSupported(){ calls.push('query'); return camera; } };
@@ -129,8 +129,9 @@ function mockScan({api26=true, camera=true, album=true, capability=true, index=1
     value=>{ calls.push('decoded'); return value.trim(); },
     value=>/^https?:/.test(value), value=>value.startsWith('ss://'));
   const fixture = Object.assign(new Fixture(), {pageAlive:true,active:true,urlInput:'original',
-    getUIContext:()=>({getHostContext:()=>ctx}), toast:key=>toasts.push(key)});
-  return {run:()=>fixture.scanQR(),page:fixture,calls,toasts};
+    getUIContext:()=>({getHostContext:()=>ctx}), toast:key=>toasts.push(key),
+    onExternalImport:()=>externalSyncs.push('sync')});
+  return {run:()=>fixture.scanQR(),page:fixture,calls,toasts,externalSyncs};
 }
 
 test('camera only starts on request, API 23 skips the API 26 capability query', async () => {
@@ -140,6 +141,7 @@ test('camera only starts on request, API 23 skips the API 26 capability query', 
     assert.deepEqual(h.calls,[...(api26?['query']:[]),'choice','camera','decoded']);
     assert.equal(h.page.urlInput,'https://example.invalid/sub');
     assert.deepEqual(h.toasts,['config_scan_recognized']);
+    assert.deepEqual(h.externalSyncs,['sync']);
   }
 });
 
@@ -149,6 +151,7 @@ test('album never opens the camera, including on a device without default scanni
     await h.run();
     assert.deepEqual(h.calls,['query',...(camera?['choice']:[]),'album','image','decoded']);
     assert.equal(h.page.urlInput,'https://example.invalid/sub');
+    assert.deepEqual(h.externalSyncs,['sync']);
   }
 });
 
@@ -169,6 +172,7 @@ test('cancel, unsupported device, missing code and scan errors leave existing te
     assert.equal(h.page.urlInput,'original');
     assert.deepEqual(h.toasts,feedback?[feedback]:[]);
     assert.equal(h.page.scanning,false);
+    assert.deepEqual(h.externalSyncs,['sync']);
   }
 });
 
@@ -181,9 +185,11 @@ test('duplicate taps do not open a second scanner, stale results cannot replace 
   assert.deepEqual(h.calls,['query','choice','camera']);
   assert.equal(h.page.urlInput,'edited');
   assert.deepEqual(h.toasts,[]);
+  assert.deepEqual(h.externalSyncs,['sync']);
   const gone=mockScan();
   const pending=gone.run();
   gone.page.pageAlive=false;
   await pending;
   assert.deepEqual(gone.calls,['query','choice']);
+  assert.deepEqual(gone.externalSyncs,['sync']);
 });

@@ -176,6 +176,7 @@ export interface ConfigContentCheck {
   reason: string;
   proxyCount: number;
   providerCount: number;
+  groupCount?: number;
 }
 
 /** 只识别明确的非 Clash 响应格式；不保存正文、链接或节点字段。 */
@@ -248,7 +249,12 @@ export function inspectConfigContent(content: string): ConfigContentCheck {
   if (proxyCount === 0 && providerCount === 0) {
     return { valid: false, reason: I18n.t('profile_content_no_proxies'), proxyCount: 0, providerCount: 0 };
   }
-  return { valid: true, reason: '', proxyCount: proxyCount, providerCount: providerCount };
+  const groups = map['proxy-groups'];
+  if (groups !== undefined && groups !== null && !Array.isArray(groups)) {
+    return { valid: false, reason: I18n.t('profile_content_groups_list'), proxyCount: proxyCount, providerCount: providerCount };
+  }
+  return { valid: true, reason: '', proxyCount: proxyCount, providerCount: providerCount,
+    groupCount: Array.isArray(groups) ? groups.length : 0 };
 }
 
 /** 大型订阅的完整 YAML 解析放到后台线程，避免 UI 主线程触发 THREAD_BLOCK_6S。 */

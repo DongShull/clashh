@@ -156,8 +156,9 @@ test('unresolved names and group cycles cannot appear as real nodes',()=>{
 const {resolveDelayDisplay}=new Function(strip(read('viewmodel/ProxyViewModel.ets'))+';return {resolveDelayDisplay};')();
 const home=read('components/HomeProxySection.ets');
 const color=home.slice(home.indexOf('  delayColor(row:'),home.lastIndexOf('\n}'));
-const HomeDelayColor=new Function('$r','DELAY_GOOD_MS','DELAY_FAIR_MS',
- stripTypeScriptTypes('class HomeDelayColor {\n'+color+'}')+'\nreturn HomeDelayColor;')(s=>s,280,660);
+const nodeDelayColor=new Function('$r','DELAY_GOOD_MS','DELAY_FAIR_MS',strip(read('common/DelayPresentation.ets'))+';return nodeDelayColor;')(s=>s,280,660);
+const HomeDelayColor=new Function('nodeDelayColor',
+ stripTypeScriptTypes('class HomeDelayColor {\n'+color+'}')+'\nreturn HomeDelayColor;')(nodeDelayColor);
 test('card-made mihomo RFC3339 history displays fresh latency in app with threshold color',()=>{
  const now=Date.parse('2026-12-18T11:48:00Z');
  const recent='2026-12-18T11:47:59.123456789Z';

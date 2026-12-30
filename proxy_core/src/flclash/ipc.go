@@ -245,7 +245,21 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 		if len(request.Params) >= 2 {
 			group, _ := request.Params[0].(string)
 			proxy, _ := request.Params[1].(string)
-			handleChangeProxy(fmt.Sprintf(`{"group-name":%q,"proxy-name":%q}`, group, proxy), func(v string) {
+			payload := map[string]any{"group-name": group, "proxy-name": proxy}
+			if len(request.Params) >= 3 {
+				assertion, err := decodeIdentityValue(request.Params[2])
+				if err != nil {
+					ret.Result = changeProxyError(newIdentityMismatchError("身份参数格式错误").Error())
+					fn(ret)
+					return
+				}
+				payload["profile-id"] = assertion.ProfileID
+				payload["config-version"] = assertion.ConfigVersion
+				payload["config-revision"] = assertion.ConfigRevision
+				payload["runtime-token"] = assertion.RuntimeToken
+			}
+			encoded, _ := json.Marshal(payload)
+			handleChangeProxy(string(encoded), func(v string) {
 				ret.Result = v
 				fn(ret)
 			})
@@ -275,7 +289,17 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 	case UpdateProvider:
 		if len(request.Params) > 0 {
 			name, _ := request.Params[0].(string)
-			handleUpdateExternalProvider(name, func(errMsg string) {
+			assertion := IdentityAssertion{}
+			if len(request.Params) > 1 {
+				decoded, err := decodeIdentityValue(request.Params[1])
+				if err != nil {
+					ret.Error = newIdentityMismatchError("身份参数格式错误").Error()
+					fn(ret)
+					return
+				}
+				assertion = decoded
+			}
+			handleUpdateExternalProvider(name, assertion, func(errMsg string) {
 				if errMsg != "" {
 					ret.Error = errMsg
 				} else {
@@ -301,16 +325,10 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 	case Load:
 		if len(request.Params) > 0 {
 			profileId, _ := request.Params[0].(string)
-			raw := getRawConfigWithId(profileId)
-			if raw != nil {
-				if err := applyConfig(raw); err == nil {
-					state.CurrentState.CurrentProfileName = profileId
-					ret.Result = `{"status":"ok"}`
-				} else {
-					ret.Error = err.Error()
-				}
+			if err := loadProfileConfig(profileId); err == nil {
+				ret.Result = `{"status":"ok"}`
 			} else {
-				ret.Error = "配置不存在"
+				ret.Error = err.Error()
 			}
 		}
 	case GetVersion:

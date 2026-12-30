@@ -1,6 +1,7 @@
+import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { showClashToast } from '../common/ClashPopup';
 // HomePage：首页（仪表盘）
-// 品牌与连接 → 流量总览（实时与本月）→ 代理模式与节点。
+// 连接总览（状态、实时流量、快捷诊断）→ 本月流量统计 → 代理模式与节点。
 
 import { HomeViewModel, HomeState } from '../viewmodel/HomeViewModel';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
@@ -9,6 +10,8 @@ import { BreakpointFunction2D } from '../common/breakpoint/BreakPointSystem2D';
 import { ExitChecker, ExitCheckState } from '../service/ExitIp';
 import { IpCheck } from '../components/IpCheck';
 import { HomeProxySection } from '../components/HomeProxySection';
+import { HomeQuickProbeState } from '../viewmodel/HomeQuickProbe';
+import { nodeDelayColor } from '../common/DelayPresentation';
 import { ProfileMonthlyTrafficSection } from '../components/ProfileMonthlyTrafficCard';
 import { common } from '@kit.AbilityKit';
 import { backgroundKeeper } from '../service/BackgroundKeeper';
@@ -18,6 +21,7 @@ import { refreshAllCards } from '../service/CardStateStore';
 import { warmUpCore } from '../service/CoreSession';
 import { ProfileRepository } from '../service/ProfileRepository';
 import { SessionTrafficState, TrafficSessionService } from '../service/TrafficSessionService';
+import { HOME_TRAFFIC_POINTS, LiveTrafficPoint } from '../common/LiveTrafficTrend';
 import { I18n } from 'proxy_core';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { sanitizeLogPayload } from '../service/DiagSanitize';
@@ -69,12 +73,17 @@ export struct HomePage {
     this.traffic = value;
   };
 
+  @StorageProp('ClashH.newReleaseTag') private updateTag: string = '';
+  @StorageProp('ClashH.ignoredReleaseTag') private ignoredUpdateTag: string = '';
   @State private routeExit: string = '';
   @State private routeMode: string = 'rule';
   private routeKey: string = '';
   @StorageProp('ClashH.autoCheckExitIp') @Watch('onAutoCheckChanged') autoCheckExitIp: boolean = false;
   private checker: ExitChecker = new ExitChecker();
   @State private ipResult: ExitCheckState = new ExitCheckState();
+  @State private ipExpanded: boolean = false;
+  @State private quickProbe: HomeQuickProbeState = { key: '', name: '', group: '', state: 'unknown', value: -1 };
+  private runQuickProbe: (key: string) => void = () => {};
   private vm: HomeViewModel = new HomeViewModel();
   /** 普通核对只在后台执行，只有实际重连才占用连接按钮。 */
   private recoveryCheckInFlight: boolean = false;
@@ -94,7 +103,12 @@ export struct HomePage {
   };
 
   aboutToAppear(): void {
-    this.checker.onChange = (result: ExitCheckState) => { this.ipResult = result; };
+    this.checker.onChange = (result: ExitCheckState) => {
+      this.ipResult = result;
+      // 检测开始时展开，出口重置时收起。结果返回时保留用户刚选择的展开状态。
+      if (result.busy) this.ipExpanded = true;
+      else if (!result.info && !result.failed) this.ipExpanded = false;
+    };
     this.vm.onStateChange = (s: HomeState) => {
       if (s.connected !== this.state.connected) this.checker.reset();
       // 错误属于发起连接时的配置；删除/切换后不能继续显示旧配置的失败。
@@ -360,6 +374,11 @@ export struct HomePage {
     return this.state.connected ? $r('app.string.home_connected') : $r('app.string.home_disconnected');
   }
 
+  private connectionIndicatorColor(): ResourceColor {
+    if (this.state.connecting || this.reconnecting || this.state.checking) return $r('app.color.warning');
+    return this.state.connected ? $r('app.color.success') : $r('sys.color.font_tertiary');
+  }
+
   private toast(message: string): void {
     try {
       showClashToast(this.getUIContext(), message);
@@ -389,7 +408,7 @@ export struct HomePage {
         Image($r('app.media.clashh_logo')).width(44).height(44).objectFit(ImageFit.Contain)
       }
       Column({ space: 4 }) {
-        Text(this.desktopRail ? $r('app.string.tab_home') : 'ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+        Text(this.desktopRail ? $r('app.string.tab_home') : 'ClashBorbo').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
         Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -418,6 +437,7 @@ export struct HomePage {
     Stack({ alignContent: Alignment.Top }) {
       HomeProxySection({
         active: this.active && this.appForeground && this.previewReady,
+        previewPending: !this.previewReady,
         currentProfile: this.state.currentProfile,
         onGoConfig: () => this.onGoConfig(),
         onSelected: () => {
@@ -431,6 +451,10 @@ export struct HomePage {
           this.routeExit = exit;
           this.routeMode = mode;
           this.routeKey = key;
+        },
+        onQuickProbeChange: (probe: HomeQuickProbeState, run: (key: string) => void) => {
+          this.quickProbe = probe;
+          this.runQuickProbe = run;
         },
         overview: () => { this.HomeOverview(); },
         contentWidth: this.desktopRail ? '100%' : PageWidth(this.widthBp, this.heightBp),
@@ -447,20 +471,73 @@ export struct HomePage {
     .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureSafe(area); })
   }
 
+  private quickProbeAvailable(): boolean {
+    return this.active && this.appForeground && this.state.connected && !this.state.checking &&
+      !this.state.connecting && !this.reconnecting && this.quickProbe.key.length > 0 &&
+      this.quickProbe.state !== 'testing';
+  }
+
+  private quickProbeLabel(): ResourceStr {
+    if (!this.state.connected || this.state.checking || !this.quickProbe.key) return '—';
+    if (this.quickProbe.state === 'testing') return $r('app.string.proxy_latency_testing');
+    if (this.quickProbe.state === 'timeout') return $r('app.string.home_delay_timeout');
+    if (this.quickProbe.state === 'error') return $r('app.string.home_delay_failed');
+    if (this.quickProbe.state === 'fresh' || this.quickProbe.state === 'stale') {
+      return this.quickProbe.value + ' ms' + (this.quickProbe.state === 'stale' ? I18n.t('home_delay_stale') : '');
+    }
+    return '—';
+  }
+
+  private showQuickProbeStatus(): boolean {
+    return this.state.connected && !this.state.checking && !this.state.connecting && !this.reconnecting &&
+      this.quickProbe.key.length > 0 && this.quickProbe.state !== 'unknown';
+  }
+
+  private toggleIpCheck(): void {
+    if (this.ipExpanded) {
+      this.ipExpanded = false;
+      return;
+    }
+    this.ipExpanded = true;
+    if (!this.ipResult.info && !this.ipResult.busy && !this.ipResult.failed) {
+      void this.checker.run(false, I18n.t('ip_lang') === 'en');
+    }
+  }
+
   @Builder
   private HomeOverview() {
     Column({ space: 12 }) {
-      // 连接控制卡片（按钮 + 状态）
+      if (this.updateTag.length > 0 && this.updateTag !== this.ignoredUpdateTag) { AppReleaseNotice() }
+      this.ConnectionOverviewCard()
+      this.MonthlyTrafficCard()
+    }.width('100%')
+  }
+
+  @Builder
+  private ConnectionOverviewCard() {
+    Column({ space: 12 }) {
       Row() {
         Column({ space: 4 }) {
           Text(this.state.connected ? (this.routeExit || $r('app.string.home_connected')) :
-            (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary')).maxLines(this.desktopSplit ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.connectionStatus()).fontSize(11).fontColor($r('sys.color.font_secondary'))
+            (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary')).maxLines(this.desktopSplit ? 2 : 1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 5 }) {
+            Row().width(7).height(7).borderRadius(4).backgroundColor(this.connectionIndicatorColor())
+            Text(this.connectionStatus()).fontSize(11).fontColor($r('sys.color.font_secondary'))
+            if (this.showQuickProbeStatus()) {
+              if (this.quickProbe.state === 'testing') {
+                LoadingProgress().width(12).height(12)
+              } else {
+                Text(this.quickProbeLabel()).fontSize(11).fontWeight(FontWeight.Medium)
+                  .fontColor(nodeDelayColor(this.quickProbe.state, this.quickProbe.value)).maxLines(1)
+              }
+            }
+          }.alignItems(VerticalAlign.Center)
           if (!this.state.connected && !this.state.connecting && this.connectError.length > 0) {
             Text(this.connectError).fontSize(11).fontColor($r('app.color.error'))
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text($r('app.string.experience_connect_next')).fontSize(11)
-              .fontColor($r('sys.color.font_secondary'))
+            Text($r('app.string.experience_connect_next')).fontSize(11).fontColor($r('sys.color.font_secondary'))
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
         Button((this.state.connecting || this.reconnecting) ? $r('app.string.home_connecting') :
@@ -471,74 +548,147 @@ export struct HomePage {
           .fontColor(Color.White).padding({ left: 20, right: 20 })
           .enabled(!this.state.connecting && !this.reconnecting)
           .onClick(() => this.onToggleConnect())
-      }
-      .padding(16).width('100%').borderRadius(16)
-      .backgroundColor($r('sys.color.comp_background_primary'))
-      .alignItems(VerticalAlign.Center)
-
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.needsConfig() && !this.state.connecting && !this.reconnecting) {
-        Column({ space: 6 }) {
-          Text($r('app.string.experience_start_title')).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
-          Text($r('app.string.experience_start_steps')).fontSize(13)
-            .fontColor($r('sys.color.font_secondary'))
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
-          .backgroundColor($r('sys.color.comp_background_primary')).borderRadius(16)
+        Text($r('app.string.experience_start_steps')).fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
       }
-
-      IpCheck({ mode: this.routeMode, result: this.ipResult,
-        check: (backup: boolean) => { void this.checker.run(backup, I18n.t('ip_lang') === 'en'); } })
-      this.TrafficCard()
-
-    }.width('100%')
+      Divider().color($r('sys.color.comp_divider')).strokeWidth(1)
+      Row({ space: 8 }) {
+        this.LiveTraffic()
+        this.QuickActions()
+      }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.ipExpanded) {
+        IpCheck({ embedded: true, mode: this.routeMode, result: this.ipResult,
+          check: (backup: boolean) => { void this.checker.run(backup, I18n.t('ip_lang') === 'en'); } })
+      }
+    }.padding(16).width('100%').backgroundColor($r('sys.color.comp_background_primary'))
+      .borderRadius(16).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  private TrafficCard() {
-    Column({ space: 10 }) {
+  private QuickActions() {
+    Column({ space: 6 }) {
+      Button($r('app.string.home_quick_latency'))
+        .type(ButtonType.Normal).width('100%').height(34).borderRadius(9).fontSize(11).fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.brand_text')).padding({ left: 4, right: 4 })
+        .backgroundColor($r('app.color.button_container_background'))
+        .enabled(this.quickProbeAvailable())
+        .accessibilityText(I18n.t('home_quick_latency') + ' ' + this.quickProbe.name)
+        .onClick(() => { if (this.quickProbeAvailable()) this.runQuickProbe(this.quickProbe.key); })
+      Button(this.ipExpanded ? $r('app.string.home_ip_hide') : $r('app.string.ip_check'))
+        .type(ButtonType.Normal).width('100%').height(34).borderRadius(9).fontSize(11).fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.button_container_background'))
+        .padding({ left: 4, right: 4 }).onClick(() => this.toggleIpCheck())
+    }.layoutWeight(1).constraintSize({ minWidth: 64 }).alignItems(HorizontalAlign.End)
+  }
+
+  @Builder
+  private LiveTraffic() {
+    Column({ space: 4 }) {
+      // One horizontal header with three independently constrained metrics; narrow screens cannot overlap columns.
       Row({ space: 4 }) {
-        Text($r('app.string.home_traffic'))
-          .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary')).layoutWeight(1)
-        // 资源对象不能直接和字符串拼接（会变成 [object Object]），标题与数值分开渲染。
-        Text($r('app.string.home_session_total'))
-          .fontSize(11).fontColor($r('sys.color.font_secondary'))
-          .maxLines(1)
-        Text(this.formatBytes(this.state.connected && this.traffic.connected ? this.traffic.sessionUp + this.traffic.sessionDown : 0))
-          .fontSize(11).fontColor($r('sys.color.font_secondary'))
-          .maxLines(1)
-      }.width('100%').alignItems(VerticalAlign.Center)
-      Row() {
-        Column({ space: 4 }) {
-          Text(this.formatSpeed(this.state.connected ? this.traffic.up : 0))
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.speed_up_icon'))
-            .maxLines(1)
-          Text($r('app.string.home_upload'))
-            .fontSize(11).fontColor($r('sys.color.font_secondary'))
+        Column({ space: 2 }) {
+          Text($r('app.string.home_traffic')).fontSize(10).minFontSize(8).maxFontSize(10)
+            .fontColor($r('sys.color.font_secondary')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.formatBytes(this.state.connected && this.traffic.connected ? this.traffic.sessionUp + this.traffic.sessionDown : 0))
+            .fontSize(14).minFontSize(9).maxFontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .accessibilityText(I18n.t('home_session_total') + ' ' + this.formatBytes(this.state.connected && this.traffic.connected ? this.traffic.sessionUp + this.traffic.sessionDown : 0))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Column({ space: 4 }) {
-          Text(this.formatSpeed(this.state.connected ? this.traffic.down : 0))
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.speed_down_icon'))
-            .maxLines(1)
-          Text($r('app.string.home_download'))
-            .fontSize(11).fontColor($r('sys.color.font_secondary'))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Column({ space: 2 }) {
+          Text($r('app.string.home_upload')).fontSize(10).minFontSize(8).maxFontSize(10)
+            .fontColor($r('sys.color.font_secondary')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+          Text(this.formatSpeed(this.state.connected ? this.traffic.up : 0)).fontSize(14).minFontSize(9).maxFontSize(14)
+            .fontWeight(FontWeight.Bold).fontColor($r('app.color.speed_up_icon')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+        Column({ space: 2 }) {
+          Text($r('app.string.home_download')).fontSize(10).minFontSize(8).maxFontSize(10)
+            .fontColor($r('sys.color.font_secondary')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)
+          Text(this.formatSpeed(this.state.connected ? this.traffic.down : 0)).fontSize(14).minFontSize(9).maxFontSize(14)
+            .fontWeight(FontWeight.Bold).fontColor($r('app.color.speed_down_icon')).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)
+        }.layoutWeight(1).alignItems(HorizontalAlign.End)
       }.width('100%')
-      Divider().color($r('sys.color.comp_divider')).strokeWidth(1).margin({ top: 4, bottom: 4 })
+      HomeTrafficChart({ points: this.state.connected && this.traffic.connected ? this.traffic.liveTrend ?? [] : [] })
+    }.layoutWeight(3).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private MonthlyTrafficCard() {
+    Column() {
       ProfileMonthlyTrafficSection({
         active: this.active && this.appForeground,
         month: this.traffic.trafficMonth,
         monthly: this.traffic.monthlyTraffic,
         gaps: this.traffic.monthlyGaps
       })
+    }.padding(16).width('100%').backgroundColor($r('sys.color.comp_background_primary'))
+      .borderRadius(16).alignItems(HorizontalAlign.Start)
+  }
+}
+
+// Shared bottom-up scale, with a 4vp visual baseline offset so equal/idle rates remain distinguishable.
+function homeTrafficY(upload: boolean, rate: number, max: number, h: number): number {
+  const excursion = Math.max(0, h - 10) * rate / Math.max(1, max);
+  return h - (upload ? 3 : 7) - excursion;
+}
+
+// Small two-series sparkline, drawn at the existing sample cadence and fixed to a 30-sample horizontal window.
+@Component
+struct HomeTrafficChart {
+  @Prop @Watch('draw') points: LiveTrafficPoint[] = [];
+  private settings: RenderingContextSettings = new RenderingContextSettings(true);
+  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
+  private ready: boolean = false;
+
+  private draw(): void {
+    if (!this.ready) return;
+    const w = this.ctx.width;
+    const h = this.ctx.height;
+    if (w < 6 || h < 8) return;
+    this.ctx.clearRect(0, 0, w, h);
+    this.ctx.lineWidth = 1;
+    this.ctx.strokeStyle = 'rgba(127,127,127,0.16)';
+    for (let i = 0; i <= 2; i++) {
+      const y = 3 + i * (h - 6) / 2;
+      this.ctx.beginPath(); this.ctx.moveTo(2, y); this.ctx.lineTo(w - 2, y); this.ctx.stroke();
     }
-    .padding(16)
-    .width('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
-    .borderRadius(16)
-    .alignItems(HorizontalAlign.Start)
+    let max = 1;
+    for (const point of this.points) max = Math.max(max, point.up, point.down);
+    this.plot(false, '#759BF5', max, w, h);
+    this.plot(true, '#F7980A', max, w, h);
+  }
+
+  private plot(upload: boolean, color: string, max: number, w: number, h: number): void {
+    if (this.points.length === 0) return;
+    this.ctx.strokeStyle = color;
+    this.ctx.lineWidth = 1.8;
+    this.ctx.lineJoin = 'round';
+    this.ctx.lineCap = 'round';
+    this.ctx.beginPath();
+    for (let i = 0; i < this.points.length; i++) {
+      const point = this.points[i];
+      const x = w - 2 - (this.points.length - 1 - i) * (w - 4) / (HOME_TRAFFIC_POINTS - 1);
+      const y = homeTrafficY(upload, upload ? point.up : point.down, max, h);
+      if (i === 0 || point.at - this.points[i - 1].at > 2500) {
+        this.ctx.moveTo(x, y);
+        if (i === this.points.length - 1 || this.points[i + 1].at - point.at > 2500) {
+          this.ctx.lineTo(x - 0.5, y);
+        }
+      } else this.ctx.lineTo(x, y);
+    }
+    this.ctx.stroke();
+  }
+
+  build() {
+    Canvas(this.ctx).width('100%').height(48)
+      .onReady((): void => { this.ready = true; this.draw(); })
+      .onAreaChange((): void => { this.draw(); })
+      .accessibilityText($r('app.string.home_traffic'))
   }
 }

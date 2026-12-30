@@ -3,6 +3,9 @@ import { UIContext } from '@kit.ArkUI';
 // 覆盖手机、折叠屏和平板的最长 300 ms 下限，留出一帧余量。
 export const PAGE_FADE_MS: number = 320;
 
+// 底部常用 Tab 仅交叉淡入淡出，不受 Navigation 目的页转场时长限制。
+export const TAB_FADE_MS: number = 160;
+
 // 在 Navigation 层接管转场，避免只给目的页设置 FADE 时底下的 NavBar 仍横移。
 // 只改变上层页面的透明度，保留下层内容和滚动位置，返回时反向播放。
 @Observed

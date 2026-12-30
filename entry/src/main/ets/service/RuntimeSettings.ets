@@ -45,18 +45,19 @@ export async function loadRuntimeSettings(context: common.Context): Promise<Runt
   }
 }
 
-/** 持久化用户选择的代理模式，下次连接时自动应用。 */
+// Preferences 是各页面共享的。按提交顺序串行完成 put 和 flush，写失败不阻塞后续切换。
+let modeWriteTail: Promise<void> = Promise.resolve();
+
 export async function saveRuntimeMode(context: common.Context, mode: string): Promise<void> {
   const normalized = normalizeMode(mode);
   if (normalized.length === 0) {
     return;
   }
-  try {
+  const write = modeWriteTail.then(async (): Promise<void> => {
     const store = await preferences.getPreferences(context, { name: STORE_NAME });
     await store.put('mode', normalized);
     await store.flush();
-  } catch (error) {
-    // 上层负责提示/回滚，保留原始异常，不能将失败当成成功。
-    throw error as Error;
-  }
+  });
+  modeWriteTail = write.catch((): void => {});
+  return write;
 }

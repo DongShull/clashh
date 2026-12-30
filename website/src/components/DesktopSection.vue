@@ -25,10 +25,10 @@ const image = (view) => '/previews/desktop/' + view[1] + '.jpeg';
           <p class="summary">在电脑和二合一设备上，左侧切换代理、配置与监控，右侧查看连接详情。用本地代理接入指定应用，或测试系统级 TUN。</p>
           <p class="device"><AppIcon name="monitor" :size="19" /> HarmonyOS 7（API 26）· ARM64</p>
           <div class="actions">
-            <a class="btn btn--light" :href="DESKTOP.release">获取 {{ DESKTOP.version }} 预览版 <AppIcon name="arrow-up-right" :size="16" /></a>
+            <a class="btn btn--light" :href="DESKTOP.release">获取 {{ DESKTOP.version }} 统一版 <AppIcon name="arrow-up-right" :size="16" /></a>
             <a class="guide" :href="DESKTOP.guide">查看真机清单 →</a>
           </div>
-          <p class="version">Build {{ DESKTOP.build }} · 开发者预览 · 未签名，需自行签名</p>
+          <p class="version">Build {{ DESKTOP.build }} · 电脑真机邀测 · 未签名，需自行签名</p>
         </div>
         <figure>
           <a class="preview" :href="image(current)" target="_blank" rel="noopener noreferrer" :aria-label="'打开' + current[0] + '模拟器原图'">
@@ -41,7 +41,7 @@ const image = (view) => '/previews/desktop/' + view[1] + '.jpeg';
         </figure>
       </div>
       <ol class="steps">
-        <li><h3>准备测试设备</h3>历史预览包未包含统一主线修复，建议从 main 自行构建。与手机版共用包名，请备份并独立测试，避免降级覆盖。<a :href="DESKTOP.install">构建和签名指南 ↗</a></li>
+        <li><h3>准备测试设备</h3>统一版包含手机、平板和电脑适配，亦可从 main 自行构建。与手机版共用包名，请备份并独立测试，避免降级覆盖。<a :href="DESKTOP.install">构建和签名指南 ↗</a></li>
         <li><h3>试试日常场景</h3>模拟器已验证部分窗口交互与本地代理。请在真机上测试 TUN 授权和路由、休眠唤醒、切换网络以及断开后的恢复。<a :href="DESKTOP.source">查看统一主线 ↗</a></li>
         <li><h3>告诉我们结果</h3>请注明设备型号、系统版本、构建号和复现步骤。GitHub 反馈公开可见，请勿提交订阅、真实 IP、凭据或原始日志。<a :href="DESKTOP.feedback">提交真机反馈 ↗</a></li>
       </ol>

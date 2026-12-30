@@ -5,6 +5,10 @@ import { PrivacyPolicyView } from '../components/PrivacyPolicyView';
 struct PrivacyPolicy {
   build() {
     Stack() {
+      Column().width('100%').height('100%')
+        .backgroundColor($r('app.color.privacy_bg'))
+        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+        .hitTestBehavior(HitTestMode.None)
       PrivacyPolicyView({ consent: false })
     }.width('100%').height('100%').backgroundColor($r('app.color.privacy_bg'))
   }

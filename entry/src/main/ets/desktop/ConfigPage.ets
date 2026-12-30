@@ -1,3 +1,4 @@
+import { externalImportInbox } from '../service/ExternalImport';
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { Profile, ProfileType } from 'proxy_core';
@@ -39,6 +40,7 @@ export struct ConfigPage {
   @Prop fontScale: number = 1.0;
   @Prop compact: boolean = false;
   @Prop @Watch('onActiveChanged') active: boolean = true;
+  @StorageLink('ClashH.appForeground') @Watch('onForegroundChanged') private appForeground: boolean = true;
   // 不从父组件经 @Prop 传递原生 Context（对象会被观测包装，filesDir 等原生 getter 不可靠）；各页自行取宿主 UIAbility 上下文。
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
 
@@ -101,6 +103,79 @@ export struct ConfigPage {
     this.coreSnap = state;
   };
 
+  @StorageProp('ClashH.externalImportEpoch') @Watch('onExternalImport') private importEpoch: number = 0;
+  private externalConfirming: boolean = false;
+  private dialogDepth: number = 0;
+  private onExternalImport(): void {
+    if (externalImportInbox.hasPending()) void this.confirmExternalImport();
+  }
+  private canHandleExternalImport(): boolean {
+    return this.pageAlive && this.active && this.appForeground && !this.loading && !this.refreshing &&
+      this.busy.length === 0 && this.dialogDepth === 0 && this.editingUid.length === 0 &&
+      this.ruleDraftUid.length === 0 && !this.draftVisible && this.draftSourceUid.length === 0 &&
+      this.parameterUid.length === 0 && this.importPane.length === 0;
+  }
+  private onForegroundChanged(): void {
+    if (this.appForeground && this.pageAlive && this.active) this.onExternalImport();
+  }
+  private async confirmExternalImport(): Promise<void> {
+    if (this.externalConfirming || !this.canHandleExternalImport()) return;
+    const value = externalImportInbox.peek();
+    if (!value) return;
+    this.externalConfirming = true;
+    let settled = false;
+    try {
+      const http = /^https?:\/\//i.test(value);
+      const source = http ? inspectSubscriptionUrl(value).host : L(this.lang, '节点分享链接', 'Node share link');
+      const decision = await this.confirmExternalImportDialog(L(this.lang, '确认从外部导入？', 'Confirm external import?'),
+        L(this.lang, '来源：', 'Source: ') + source + L(this.lang, '。仅保存新配置，不自动连接或覆盖已有配置。', '. Save a new profile without connecting or overwriting existing profiles.'),
+        L(this.lang, '导入', 'Import'));
+      if (decision === 'cancel' && this.pageAlive && this.active && this.appForeground) {
+        settled = externalImportInbox.consume(value);
+      } else if (decision === 'confirm' && this.canHandleExternalImport()) {
+        settled = externalImportInbox.consume(value);
+        if (settled) {
+          if (http) await this.importRemoteUrl(value); else await this.importShareLinks(value);
+        }
+      }
+    } finally {
+      this.externalConfirming = false;
+      if (settled && externalImportInbox.hasPending()) this.onExternalImport();
+    }
+  }
+
+  /** 确认弹窗被用户关闭与弹窗本身不可用分开处理；后者不消费请求。 */
+  private confirmExternalImportDialog(title: string, message: string, confirmLabel: string): Promise<string> {
+    return new Promise<string>((resolve: (value: string) => void): void => {
+      this.dialogDepth = (this.dialogDepth || 0) + 1;
+      let settled = false;
+      const finish = (value: string): void => {
+        if (settled) return;
+        settled = true;
+        this.dialogDepth = Math.max(0, (this.dialogDepth || 0) - 1);
+        resolve(value);
+      };
+      try {
+        showClashDialog(this.getUIContext(), {
+          title: title,
+          message: message,
+          buttons: [
+            { text: confirmLabel, color: this.p().accent },
+            { text: L(this.lang, '取消', 'Cancel'), color: this.p().secondary }
+          ]
+        }).then((result): void => {
+          if (result && result.index === 0) finish('confirm');
+          else if (result && result.index === 1) finish('cancel');
+          else finish('unavailable');
+        }).catch((error: Error): void => {
+          finish(error && error.message === 'dialog_cancelled' ? 'cancel' : 'unavailable');
+        });
+      } catch (_dialogError) {
+        finish('unavailable');
+      }
+    });
+  }
+
   aboutToAppear(): void {
     this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.pageAlive = true;
@@ -122,7 +197,10 @@ export struct ConfigPage {
   }
 
   private onActiveChanged(): void {
-    if (this.active && this.pageAlive && this.loaded && this.busy.length === 0) void this.refreshStore(false);
+    if (this.active && this.pageAlive) {
+      if (this.loaded && this.busy.length === 0) void this.refreshStore(false);
+      else this.onExternalImport();
+    }
   }
 
   private p(): DesktopPalette { return palette(this.dark); }
@@ -143,7 +221,7 @@ export struct ConfigPage {
     this.notify('', '');
   }
 
-  private endBusy(): void { this.busy = ''; this.busyUid = ''; }
+  private endBusy(): void { this.busy = ''; this.busyUid = ''; this.onExternalImport(); }
   private canOperate(): boolean { return this.active && this.busy.length === 0 && this.editingUid.length === 0; }
   private canSaveEdit(): boolean { return this.active && this.busy.length === 0; }
 
@@ -231,7 +309,11 @@ export struct ConfigPage {
         }
       }
     } finally {
-      if (token === this.refreshEpoch) { this.refreshing = false; this.loading = false; }
+      if (token === this.refreshEpoch) {
+        this.refreshing = false;
+        this.loading = false;
+        this.onExternalImport();
+      }
     }
   }
 
@@ -355,6 +437,14 @@ export struct ConfigPage {
 
   private confirmAction(title: string, message: string, confirmLabel: string, danger: boolean): Promise<boolean> {
     return new Promise<boolean>((resolve: (value: boolean) => void): void => {
+      this.dialogDepth = (this.dialogDepth || 0) + 1;
+      let settled = false;
+      const finish = (value: boolean): void => {
+        if (settled) return;
+        settled = true;
+        this.dialogDepth = Math.max(0, (this.dialogDepth || 0) - 1);
+        resolve(value);
+      };
       try {
         showClashDialog(this.getUIContext(), {
           title: title,
@@ -363,8 +453,8 @@ export struct ConfigPage {
             { text: confirmLabel, color: danger ? this.p().danger : this.p().accent },
             { text: L(this.lang, '取消', 'Cancel'), color: this.p().secondary }
           ]
-        }).then((): void => { resolve(true); }).catch((): void => { resolve(false); });
-      } catch (_dialogError) { resolve(false); }
+        }).then((result): void => { finish(result.index === 0); }).catch((): void => { finish(false); });
+      } catch (_dialogError) { finish(false); }
     });
   }
 
@@ -457,6 +547,7 @@ export struct ConfigPage {
   private cancelRuleDraft(): void {
     this.ruleDraftUid = '';
     this.ruleDraftText = '';
+    this.onExternalImport();
   }
 
   private async applyRuleDraft(inherit: boolean): Promise<void> {
@@ -583,6 +674,7 @@ export struct ConfigPage {
     this.draftYaml = '';
     this.draftName = '';
     this.draftChecked = false; this.draftSourceUid = ''; this.draftBaseline = '';
+    this.onExternalImport();
   }
 
   private async checkDraft(): Promise<void> {
@@ -652,9 +744,9 @@ export struct ConfigPage {
     } finally { this.endBusy(); }
   }
 
-  private async importRemoteUrl(): Promise<void> {
+  private async importRemoteUrl(externalValue: string = ''): Promise<void> {
     if (!this.canOperate()) return;
-    const raw: string = this.urlInput.trim();
+    const raw: string = (externalValue || this.urlInput).trim();
     if (raw.length === 0) { this.notify('error', L(this.lang, '请输入 HTTP(S) 订阅地址。', 'Enter an HTTP(S) subscription URL.')); return; }
     let allowInsecureHttp: boolean = false;
     const check = inspectSubscriptionUrl(raw);
@@ -674,7 +766,7 @@ export struct ConfigPage {
     this.beginBusy('url', '');
     try {
       const imported: Profile = await this.repo().importFromUrl(raw, allowInsecureHttp);
-      this.urlInput = '';
+      if (!externalValue) this.urlInput = '';
       await this.refreshStore(false);
       if (this.findProfile(imported.uid) !== undefined) this.chooseProfile(imported.uid);
       if (this.currentUid === imported.uid) {
@@ -703,14 +795,14 @@ export struct ConfigPage {
     return L(this.lang, '分享链接导入失败：', 'Share link import failed: ') + displayError(error, this.lang);
   }
 
-  private async importShareLinks(): Promise<void> {
+  private async importShareLinks(externalValue: string = ''): Promise<void> {
     if (!this.canOperate()) return;
-    const raw: string = this.shareInput.trim();
+    const raw: string = (externalValue || this.shareInput).trim();
     if (raw.length === 0) { this.notify('error', L(this.lang, '请粘贴至少一条节点分享链接。', 'Paste at least one proxy share link.')); return; }
     this.beginBusy('share', '');
     try {
       const imported: Profile = await this.repo().importFromShareLinks(raw);
-      this.shareInput = '';
+      if (!externalValue) this.shareInput = '';
       await this.refreshStore(false);
       if (this.findProfile(imported.uid) !== undefined) this.chooseProfile(imported.uid);
       if (this.currentUid === imported.uid) {
@@ -883,6 +975,12 @@ export struct ConfigPage {
     this.editingUrl = '';
     this.editError = '';
     this.notify('', '');
+    this.onExternalImport();
+  }
+
+  private cancelParameterDraft(): void {
+    this.parameterUid = '';
+    this.onExternalImport();
   }
 
   private async saveMetadata(): Promise<void> {
@@ -1188,7 +1286,7 @@ export struct ConfigPage {
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(L(this.lang, '导入订阅', 'Import subscription')).type(ButtonType.Normal).height(36).fontSize(this.fs(13))
           .fontColor((this.importPane === 'url' || this.importPane.length === 0) ? '#FFFFFF' : this.p().text).backgroundColor((this.importPane === 'url' || this.importPane.length === 0) ? this.p().accent : this.p().input).borderRadius(8).margin({ right: 8, bottom: 5 })
-          .enabled(this.canOperate() && !this.draftVisible).onClick((): void => { this.importPane = this.importPane === 'url' ? '' : 'url'; })
+          .enabled(this.canOperate() && !this.draftVisible).onClick((): void => { this.importPane = this.importPane === 'url' ? '' : 'url'; this.onExternalImport(); })
         Button(L(this.lang, '导入文件', 'Import file')).type(ButtonType.Normal).height(36).fontSize(this.fs(13))
           .fontColor(this.p().text).backgroundColor(this.p().input).borderRadius(8).margin({ right: 8, bottom: 5 })
           .enabled(this.canOperate() && !this.draftVisible).onClick((): void => { this.importPane = ''; void this.pickLocalFile(); })
@@ -1197,7 +1295,7 @@ export struct ConfigPage {
           .enabled(this.canOperate()).onClick((): void => { this.importPane = 'manual'; void this.startManualDraft(); })
         Button(L(this.lang, '分享链接', 'Share links')).type(ButtonType.Normal).height(36).fontSize(this.fs(13))
           .fontColor(this.importPane === 'share' ? '#FFFFFF' : this.p().text).backgroundColor(this.importPane === 'share' ? this.p().accent : this.p().input).borderRadius(8).margin({ right: 8, bottom: 5 })
-          .enabled(this.canOperate() && !this.draftVisible).onClick((): void => { this.importPane = this.importPane === 'share' ? '' : 'share'; })
+          .enabled(this.canOperate() && !this.draftVisible).onClick((): void => { this.importPane = this.importPane === 'share' ? '' : 'share'; this.onExternalImport(); })
       }.width('100%')
       if (this.importPane === 'url') this.urlImportSection()
       else if (this.importPane === 'share') this.shareImportSection()
@@ -1255,6 +1353,14 @@ export struct ConfigPage {
           Text(profile.name).fontSize(this.fs(15)).fontWeight(FontWeight.Bold).fontColor(this.p().text).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           Text(profile.uid === this.selectedUid ? this.originSummary(profile) : `${this.originTitle(profile)} · ${this.originSummary(profile)}`).fontSize(this.fs(12)).fontColor(this.p().secondary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => { this.selectProfile(profile.uid); })
+        if (canAutomaticallyCheck(profile)) {
+          Toggle({ type: ToggleType.Switch, isOn: profile.autoUpdate === true })
+            .selectedColor(this.p().accent).switchPointColor(this.p().surface)
+            .enabled(this.canOperate()).accessibilityText(L(this.lang, '自动检查订阅', 'Auto-check subscription'))
+            .onChange((enabled: boolean) => {
+              if (enabled !== (profile.autoUpdate === true)) void this.toggleAutomatic(profile.uid);
+            })
+        }
         if (profile.uid === this.selectedUid) {
           Text(L(this.lang, '已选中', 'Selected')).fontSize(this.fs(11)).fontWeight(FontWeight.Medium).fontColor(this.p().accent).padding({ left: 7, right: 7, top: 3, bottom: 3 }).backgroundColor(this.p().accentSoft).borderRadius(5)
         }
@@ -1352,13 +1458,6 @@ export struct ConfigPage {
       this.factLine(L(this.lang, '固定排序', 'Pinned sort'), this.isPinned(profile) ? L(this.lang, `已置顶 · pinnedAt=${profile.pinnedAt ?? 0}（${formatDateTime(profile.pinnedAt ?? 0)}）`, `Pinned · pinnedAt=${profile.pinnedAt ?? 0} (${formatDateTime(profile.pinnedAt ?? 0)})`) : L(this.lang, '未置顶（pinnedAt 为空或 0）', 'Not pinned (pinnedAt absent or 0)'))
       this.factLine(L(this.lang, '自动检查', 'Auto-check'), this.automaticText(profile))
       this.factLine(L(this.lang, '最近检查', 'Last check'), this.lastCheckText(profile))
-      Row({ space: 8 }) {
-        Button(this.busy === 'auto' ? L(this.lang, '保存设置中…', 'Saving…') : this.automaticButtonText(profile))
-          .height(Math.round(32 * this.fontScale)).fontSize(this.fs(12)).fontWeight(FontWeight.Medium).type(ButtonType.Normal).borderRadius(7).padding({ left: 10, right: 10 })
-          .fontColor(this.canOperate() && canAutomaticallyCheck(profile) ? this.p().accent : this.p().muted).backgroundColor(this.canOperate() && canAutomaticallyCheck(profile) ? this.p().accentSoft : this.p().surfaceAlt)
-          .enabled(this.canOperate() && canAutomaticallyCheck(profile)).onClick(() => { void this.toggleAutomatic(profile.uid); })
-      }.width('100%')
-      Text(L(this.lang, '开启后，应用前台按订阅检查周期自动更新 HTTPS 订阅；也可手动点击“更新订阅”。', 'When enabled, eligible HTTPS subscriptions are checked periodically while the app is foregrounded. Use Update subscription to check now.')).fontSize(this.fs(11)).fontColor(this.p().muted).lineHeight(Math.round(17 * this.fontScale)).width('100%')
       Divider().color(this.p().border).strokeWidth(1)
       Text(L(this.lang, '节点选择覆写（proxySelected）', 'Proxy selection overrides (proxySelected)')).fontSize(this.fs(12)).fontWeight(FontWeight.Medium).fontColor(this.p().text)
       if (this.proxyOverrides(profile).length === 0) {
@@ -1636,7 +1735,7 @@ export struct ConfigPage {
         }.width('100%')
         Row({ space: 8 }) {
           Button(L(this.lang, '校验并应用', 'Validate and apply')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { void this.applyParameterDraft(); })
-          Button(L(this.lang, '取消', 'Cancel')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { this.parameterUid = ''; })
+          Button(L(this.lang, '取消', 'Cancel')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { this.cancelParameterDraft(); })
         }.width('100%')
       } else {
         Text(L(this.lang, '日志级别：', 'Log level: ') + (this.savedParameterLog.length > 0 ? this.savedParameterLog : L(this.lang, '沿用原配置', 'Inherit source')))

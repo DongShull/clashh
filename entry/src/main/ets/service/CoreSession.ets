@@ -4,12 +4,20 @@ import { ClashClient, ClashClientState, I18n, RpcMethod } from 'proxy_core';
 import { loadRuntimeSettings } from './RuntimeSettings';
 import { isProfileRestoreInProgress } from './BackupRestoreGate';
 import { tryAcquireProfileLease, releaseProfileLease, ownsProfileLease } from './ProfileOperationLease';
+import {
+  CONFIG_STAGING_THRESHOLD,
+  writeConfigStagingFile,
+  deleteConfigStagingFile
+} from './ConfigStaging';
 
 /** QueryTunnelState 的响应结构，与 ClashVpnAbility 保持一致。 */
 interface TunnelState {
   running: boolean;
   profileId?: string;
   optionsSig?: string;
+  configVersion?: string;
+  configRevision?: number;
+  runtimeToken?: string;
 }
 
 /**
@@ -21,7 +29,8 @@ interface TunnelState {
  * 配置内容变了（切换/更新订阅）时由调用方传 forceReload。
  */
 export async function ensureCoreProfile(context: common.UIAbilityContext, profileUid: string,
-  forceReload: boolean = false, validatingRescue: boolean = false, leaseToken: number = 0): Promise<ClashClient> {
+  forceReload: boolean = false, validatingRescue: boolean = false, leaseToken: number = 0,
+  configVersion: string = '', onLoaded?: () => void): Promise<ClashClient> {
   // 恢复仅在持有恢复租约时验证预览内核；普通预览也与真实连接及更新互斥。
   if (isProfileRestoreInProgress() !== validatingRescue) {
     throw new Error(I18n.t('backup_requires_offline'));
@@ -39,8 +48,9 @@ export async function ensureCoreProfile(context: common.UIAbilityContext, profil
       (!validatingRescue && !ownsProfileLease(token))) {
       throw new Error(I18n.t('subscription_operation_busy'));
     }
-    if (!forceReload && await isProfileLoaded(client, profileUid)) return client;
+    if (!forceReload && await isProfileLoaded(client, profileUid, configVersion)) return client;
     await client.request(RpcMethod.Load, [profileUid], 30000);
+    if (onLoaded) onLoaded();
     return client;
   } finally {
     if (ownedHere !== 0) releaseProfileLease(ownedHere);
@@ -48,11 +58,19 @@ export async function ensureCoreProfile(context: common.UIAbilityContext, profil
 }
 
 /** 查询内核当前已应用的配置。查询失败时按“未加载”处理，让调用方照常 Load。 */
-export async function isProfileLoaded(client: ClashClient, profileUid: string): Promise<boolean> {
+export async function isProfileLoaded(client: ClashClient, profileUid: string,
+  expectedVersion: string = ''): Promise<boolean> {
   try {
     const raw = await client.request(RpcMethod.QueryTunnelState, [], 5000);
     const state = JSON.parse(raw) as TunnelState;
-    return state.profileId === profileUid;
+    if (state.profileId !== profileUid) return false;
+    if (expectedVersion.length > 0) {
+      const stateVersion = typeof state.configVersion === 'string' ? state.configVersion : '';
+      // Same UID may carry updated content. If the caller knows the content version but the
+      // host omits it, reload rather than risk keeping stale nodes for the same UID.
+      if (stateVersion.length === 0 || stateVersion !== expectedVersion) return false;
+    }
+    return true;
   } catch (error) {
     console.warn('[CoreSession] 查询内核状态失败，按未加载处理: ' + (error as Error).message);
     return false;
@@ -134,16 +152,127 @@ async function ensurePreviewConnected(client: ClashClient, context: common.UIAbi
   }
 }
 
-/** 桌面编辑器的预览校验，只调用 ValidConfig，绝不 Load 或 StartClash。 */
-export async function validateDesktopDraft(context: common.UIAbilityContext, content: string, leaseToken: number): Promise<void> {
-  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
-  const client = ClashClient.getInstance();
-  await ensurePreviewConnected(client, context);
-  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
-  const raw = await client.request(RpcMethod.ValidConfig, [content], 30000);
-  const result = JSON.parse(raw) as Record<string, string>;
+function validationFailureMessage(error: Error): string {
+  const raw = (error as Error).message ?? String(error);
+  return raw.length > 0 ? raw : I18n.t('logs_core_unavailable');
+}
+
+function coreUnavailable(message: string): CoreConfigValidation {
+  return { valid: false, errorKind: 'core_unavailable', message: message, transient: true };
+}
+
+function stagingThreshold(): number {
+  // 兼容源码级单测：剥离 import 后未注入常量时仍使用同一阈值。
+  if (typeof CONFIG_STAGING_THRESHOLD === 'number') return CONFIG_STAGING_THRESHOLD;
+  return 200000;
+}
+
+function stagingWriterAvailable(): boolean {
+  return typeof writeConfigStagingFile === 'function';
+}
+
+function stagingDeleterAvailable(): boolean {
+  return typeof deleteConfigStagingFile === 'function';
+}
+
+/** 桌面编辑器的预览校验，只调用 ValidConfig，绝不 Load 或 StartClash。
+ * 第三个参数可为旧 leaseToken(number) 或 profileId(string)；均发送带身份的新 JSON 负载，旧内核兼容原始 YAML。 */
+export async function validateDesktopDraft(context: common.UIAbilityContext, content: string,
+  leaseOrProfileId: number | string = 0, configVersion: string = ''): Promise<void> {
+  const leaseToken = typeof leaseOrProfileId === 'number' ? leaseOrProfileId : 0;
+  const profileId = typeof leaseOrProfileId === 'string' ? leaseOrProfileId : '';
+  if (isProfileRestoreInProgress() || (leaseToken !== 0 && !ownsProfileLease(leaseToken))) {
+    throw new Error('subscription_operation_busy');
+  }
+  const result = await validateConfigInCore(context, content, profileId, configVersion, leaseToken, true);
+  if (result.valid) return;
+  if (result.errorKind === 'core_unavailable') {
+    throw new Error(result.message.length > 0 ? result.message : I18n.t('logs_core_unavailable'));
+  }
   // 原生解析错误可能含密钥、节点地址；不将未过滤的原始错误回显。
-  if (result['status'] !== 'valid') throw new Error('DESKTOP_YAML_CORE_INVALID');
+  throw new Error('DESKTOP_YAML_CORE_INVALID');
+}
+
+export interface CoreConfigValidation {
+  valid: boolean;
+  errorKind: string;
+  message: string;
+  transient: boolean;
+}
+
+/**
+ * 隔离校验任意配置正文（ValidConfig 只解析，不 Load / 不切换活动配置）。
+ * 始终按需建立/复用预览宿主：手机为 previewOnly 的 VPN 扩展，桌面为本地内核宿主。
+ * connectPreview 参数仅为兼容旧调用保留。
+ */
+export async function validateConfigInCore(context: common.UIAbilityContext, content: string,
+  profileId: string = '', configVersion: string = '', leaseToken: number = 0,
+  connectPreview: boolean = false): Promise<CoreConfigValidation> {
+  if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
+  if (leaseToken !== 0 && !ownsProfileLease(leaseToken)) {
+    throw new Error(I18n.t('subscription_operation_busy'));
+  }
+  let client: ClashClient;
+  try {
+    client = ClashClient.getInstance();
+    await ensurePreviewConnected(client, context);
+  } catch (error) {
+    // 预览宿主启动/连接失败属于内核通道不可用，不回显底层宿主或系统错误细节。
+    return coreUnavailable(I18n.t('logs_core_unavailable'));
+  }
+  if (isProfileRestoreInProgress() || (leaseToken !== 0 && !ownsProfileLease(leaseToken))) {
+    throw new Error(I18n.t('subscription_operation_busy'));
+  }
+  const directPayload = JSON.stringify({ content: content, profileId: profileId, configVersion: configVersion });
+  let payload = directPayload;
+  const homeDir: string = typeof context.filesDir === 'string' ? context.filesDir : '';
+  let stagedToken = '';
+  try {
+    if (directPayload.length > stagingThreshold()) {
+      if (!stagingWriterAvailable() || homeDir.length === 0) {
+        return coreUnavailable('CONFIG_STAGING_UNAVAILABLE');
+      }
+      try {
+        // Go 契约：contentStaging 指向仅含原始配置正文的文件，信封不可再带 content。
+        stagedToken = await writeConfigStagingFile(homeDir, content);
+      } catch (error) {
+        return coreUnavailable('CONFIG_STAGING_WRITE_FAILED');
+      }
+      payload = JSON.stringify({ contentStaging: stagedToken, profileId: profileId, configVersion: configVersion });
+    }
+    let raw = '';
+    try {
+      raw = await client.request(RpcMethod.ValidConfig, [payload], 30000);
+    } catch (error) {
+      return coreUnavailable(validationFailureMessage(error as Error));
+    }
+    let parsed: Object | null = null;
+    try {
+      parsed = JSON.parse(raw) as Object | null;
+    } catch (error) {
+      return coreUnavailable(I18n.t('logs_core_unavailable'));
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return coreUnavailable(I18n.t('logs_core_unavailable'));
+    }
+    const result = parsed as Record<string, Object>;
+    if (result['status'] === 'valid') {
+      return { valid: true, errorKind: '', message: '', transient: false };
+    }
+    if (result['status'] !== 'invalid') {
+      return coreUnavailable(I18n.t('logs_core_unavailable'));
+    }
+    const message = typeof result['error'] === 'string' ? result['error'] as string :
+      (typeof result['message'] === 'string' ? result['message'] as string : 'invalid configuration');
+    let errorKind = typeof result['errorKind'] === 'string' ? result['errorKind'] as string : '';
+    const transient = result['transient'] === true || errorKind === 'provider_unavailable' || errorKind === 'transient';
+    if (errorKind.length === 0) errorKind = transient ? 'provider_unavailable' : 'invalid';
+    return { valid: false, errorKind: errorKind, message: message, transient: transient };
+  } finally {
+    if (stagedToken.length > 0 && stagingDeleterAvailable()) {
+      await deleteConfigStagingFile(homeDir, stagedToken);
+    }
+  }
 }
 
 /** 用户显式应用配置规则草稿；试加载不保存索引，调用方确认后才提交。 */

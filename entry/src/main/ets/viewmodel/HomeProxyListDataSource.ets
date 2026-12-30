@@ -101,7 +101,8 @@ export class HomeProxyListDataSource implements IDataSource {
   }
 
   update(groups: ProxyGroup[], proxies: Record<string, Proxy>, expanded: Set<string>, testingGroups: Set<string>,
-    delayOf: (name: string, groupName?: string) => DelayDisplay, routes?: Map<string, GroupRoute>): void {
+    delayOf: (name: string, groupName?: string) => DelayDisplay, routes?: Map<string, GroupRoute>,
+    identityOf?: (name: string, groupName: string) => string): void {
     const next: HomeProxyListRow[] = [row('overview'), row('mode'), row('intro')];
     const delayCache: Map<string, DelayDisplay> = new Map();
     for (let g = 0; g < groups.length; g++) {
@@ -120,7 +121,7 @@ export class HomeProxyListDataSource implements IDataSource {
       if (!open) continue;
       for (let n = 0; n < group.all.length; n++) {
         const name = group.all[n];
-        const cacheKey = delayOf.length >= 2 ? group.name + '\0' + name : name;
+        const cacheKey = identityOf ? identityOf(name, group.name) : (delayOf.length >= 2 ? group.name + '\0' + name : name);
         let display = delayCache.get(cacheKey);
         if (display === undefined) {
           display = delayOf(name, group.name);

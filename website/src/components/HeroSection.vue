@@ -2,7 +2,7 @@
 import AppIcon from './AppIcon.vue';
 import LiveDemo from './LiveDemo.vue';
 
-const facts = ['HarmonyOS 原生界面', '无需 ClashH 账号', '开源 · GPL-3.0'];
+const facts = ['HarmonyOS 原生界面', '无需 ClashH 账号', '开源 · GPL-3.0-only'];
 </script>
 
 <template>

@@ -6,6 +6,7 @@ import { ensureCoreProfile, resetWarmUp } from '../service/CoreSession';
 import { VpnControlService } from '../service/VpnControlService';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { ProfileRepository } from '../service/ProfileRepository';
+import { acquireProfileLeaseWait, releaseProfileLease } from '../service/ProfileOperationLease';
 import { RuntimeCoreSettings, loadRuntimeSettings } from '../service/RuntimeSettings';
 import { errorText } from './DesktopKit';
 import { detachDesktopLocalCoreClient, isDesktopLocalHostSuspended, reattachRunningTun, releaseDesktopLocalHostForTun, resumeDesktopLocalHostAfterTun } from './DesktopLocalHost';
@@ -51,6 +52,33 @@ interface TunnelStatePayload {
   configRevision?: number;
 }
 
+interface CoreRuntimeIdentity {
+  profileId: string;
+  configVersion: string;
+  configRevision: number;
+  runtimeToken: string;
+}
+
+/** 内核重载前传给 SetOptionState 的完整身份；旧内核或残缺响应必须 fail-closed。 */
+function parseCoreRuntimeIdentity(raw: string): CoreRuntimeIdentity | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, Object> | null;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const profileId = typeof parsed['profileId'] === 'string' ? parsed['profileId'] as string : '';
+    const configVersion = typeof parsed['configVersion'] === 'string' ? parsed['configVersion'] as string : '';
+    const runtimeToken = typeof parsed['runtimeToken'] === 'string' ? parsed['runtimeToken'] as string : '';
+    const revisionRaw = parsed['configRevision'];
+    const configRevision = typeof revisionRaw === 'number' && Number.isSafeInteger(revisionRaw) &&
+      revisionRaw >= 0 ? revisionRaw : -1;
+    if (profileId.length === 0 || configVersion.length === 0 || runtimeToken.length === 0 ||
+      configRevision < 0) return null;
+    return { profileId, configVersion, configRevision, runtimeToken };
+  } catch (_) {
+    return null;
+  }
+}
+
 interface LocalProxyReply {
   status?: string;
   running?: boolean;
@@ -62,7 +90,13 @@ interface LocalProxyReply {
 
 interface RatePayload { up?: number; down?: number; }
 interface ConnectionsPayload { uploadTotal?: number; downloadTotal?: number; connections?: ConnectionInfo[] | null; }
-interface ProxyPayload { mode?: string; proxies?: Record<string, Proxy>; matchTarget?: string; }
+interface ProxyPayload {
+  mode?: string;
+  proxies?: Record<string, Proxy>;
+  matchTarget?: string;
+  ambiguousProxyNames?: string[];
+  scopedProxies?: Record<string, Record<string, Proxy>>;
+}
 interface VersionPayload { version?: string; }
 interface MemoryPayload { memory?: number; heapInuse?: number; inuse?: number; }
 
@@ -81,7 +115,8 @@ export function activeEgressSummary(active: ConnectionInfo[]): string {
   return exits.length === 1 ? exits[0] : '';
 }
 
-export function selectedRouteOf(mode: string, matchTarget: string, map: Record<string, Proxy>): string {
+export function selectedRouteOf(mode: string, matchTarget: string, map: Record<string, Proxy>,
+  payload?: ProxyPayload): string {
   if (mode === 'direct') return 'DIRECT';
   let name = mode === 'global' ? 'GLOBAL' : matchTarget;
   if (name.length === 0) return '';
@@ -89,9 +124,14 @@ export function selectedRouteOf(mode: string, matchTarget: string, map: Record<s
   for (let depth = 0; depth < 32; depth++) {
     if (visited.includes(name)) return '';
     visited.push(name);
-    const entry = map[name];
+    const parent = depth > 0 ? visited[depth - 1] : '';
+    const scoped = parent.length > 0 && payload?.ambiguousProxyNames?.includes(name);
+    const entry = scoped ? payload?.scopedProxies?.[parent]?.[name] : map[name];
+    if (scoped && !entry) return '';
     if (entry === undefined) return name === 'DIRECT' || name === 'REJECT' ? name : '';
-    if (!entry.now || entry.now.length === 0) return name;
+    if (entry.type === 'LoadBalance' || entry.type === 'Relay') return '';
+    if (!entry.now || entry.now.length === 0) return Array.isArray(entry.all) ? '' : name;
+    if (Array.isArray(entry.all) && !entry.all.includes(entry.now)) return '';
     name = entry.now;
   }
   return '';
@@ -363,6 +403,22 @@ export class DesktopCoreService {
     } catch (_) { return ''; }
   }
 
+  /** 读取当前内核运行态身份；QueryTunnelState 缺失/残缺或配置不匹配时明确失败。 */
+  private async readCoreRuntimeIdentity(expectedProfileId: string = ''): Promise<CoreRuntimeIdentity> {
+    let raw = '';
+    try {
+      raw = await this.client.request(RpcMethod.QueryTunnelState, [], 5000);
+    } catch (error) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH: ' + errorText(error));
+    }
+    const identity = parseCoreRuntimeIdentity(raw);
+    if (identity === null) throw new Error('CONFIG_IDENTITY_MISMATCH: runtime identity unavailable');
+    if (expectedProfileId.length > 0 && identity.profileId !== expectedProfileId) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH: active profile mismatch');
+    }
+    return identity;
+  }
+
   /** 真实应用用户选择的运行时设置；启动本地代理或重连前调用。 */
   async applyDesktopSettings(settings: RuntimeCoreSettings, reloadRunning: boolean = false): Promise<void> {
     const ctx = this.requireContext();
@@ -375,20 +431,29 @@ export class DesktopCoreService {
     if (!Number.isInteger(settings.mixedPort) || settings.mixedPort < 1024 || settings.mixedPort > 65535) throw new Error('PORT_RANGE');
     const needsReload = reloadRunning && current.phase === 'connected' && current.kind === 'tun';
     let coreAttempted = false;
+    let settingsLease = 0;
     this.patch({ phase: 'connecting', error: '' });
     let previous: RuntimeCoreSettings;
     try {
+      // 离线保存也写共享 mode。基线、保存、重载和失败回滚都必须在同一租约内。
+      if (typeof acquireProfileLeaseWait === 'function') {
+        settingsLease = await acquireProfileLeaseWait(30000);
+        if (settingsLease === 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
       previous = await readDesktopNetworkSettings(ctx);
       if (current.phase === 'connected' && current.kind === 'tun' && (previous.mtu ?? 1400) !== (settings.mtu ?? 1400)) throw new Error('DESKTOP_MTU_RECONNECT_REQUIRED');
     } catch (error) {
+      if (settingsLease !== 0) releaseProfileLease(settingsLease);
       this.patch({ phase: current.phase, error: current.error });
       throw error as Error;
     }
     try {
       await saveDesktopNetworkSettings(ctx, settings);
       if (needsReload) {
+        const identity = await this.readCoreRuntimeIdentity();
         coreAttempted = true;
-        await this.client.request(RpcMethod.SetOptionState, [JSON.stringify(settings), false], 30000);
+        await this.client.request(RpcMethod.SetOptionState,
+          [JSON.stringify(settings), false, JSON.stringify(identity)], 30000);
         await this.refreshOnce();
         if (this.snapshot.phase !== 'connected') throw new Error('DESKTOP_RELOAD_NOT_CONFIRMED');
       } else {
@@ -403,7 +468,10 @@ export class DesktopCoreService {
       }
       if (coreAttempted) {
         try {
-          await this.client.request(RpcMethod.SetOptionState, [JSON.stringify(previous), false], 30000);
+          // 重载会轮换 runtimeToken；回滚前必须重新读取最新内核身份。
+          const rollbackIdentity = await this.readCoreRuntimeIdentity();
+          await this.client.request(RpcMethod.SetOptionState,
+            [JSON.stringify(previous), false, JSON.stringify(rollbackIdentity)], 30000);
           await this.refreshOnce();
           if (this.snapshot.phase !== 'connected') throw new Error('DESKTOP_ROLLBACK_NOT_CONFIRMED');
         } catch (rollbackError) {
@@ -417,6 +485,9 @@ export class DesktopCoreService {
       }
       if (!coreAttempted) this.patch({ phase: current.phase, error: current.error });
       throw new Error('DESKTOP_SETTINGS_RESTORED: ' + detail);
+    } finally {
+      // 回滚同样需要读取轮换后的身份并执行第二次重载，租约覆盖到回滚结束。
+      if (settingsLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(settingsLease);
     }
   }
 
@@ -434,6 +505,18 @@ export class DesktopCoreService {
         return;
       }
     }
+    // 加载配置、读取身份、应用设置与启动本地监听必须处于同一独占租约，
+    // 防止节点选择提交期间插入模式/配置身份变更或把旧令牌用于新内核。
+    let connectLease = 0;
+    try {
+      if (typeof acquireProfileLeaseWait === 'function') {
+        connectLease = await acquireProfileLeaseWait(30000);
+        if (connectLease === 0) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+    } catch (e) {
+      this.patch({ phase: 'error', kind: 'local', port: 0, error: errorText(e), up: 0, down: 0 });
+      return;
+    }
     try {
       const store = await new ProfileRepository(ctx).list();
       if (!store.current || !store.profiles.some((profile) => profile.uid === store.current)) {
@@ -444,7 +527,8 @@ export class DesktopCoreService {
       const profileName = current ? current.name : store.current;
       if (this.snapshot.profileId !== store.current) this.resetSessionCounters();
       this.patch({ profileId: store.current, profileName: profileName });
-      await ensureCoreProfile(ctx, store.current, true);
+      await ensureCoreProfile(ctx, store.current, true, false, connectLease);
+      const identity = await this.readCoreRuntimeIdentity(store.current);
       const settings = await loadRuntimeSettings(ctx);
       const options: Record<string, Object> = {
         'mode': settings.mode.length > 0 ? settings.mode : 'rule',
@@ -453,7 +537,8 @@ export class DesktopCoreService {
         'mtu': settings.mtu ?? 1400
       };
       if (settings.dns.length > 0) options['dns'] = settings.dns;
-      await this.client.request(RpcMethod.SetOptionState, [JSON.stringify(options), false], 30000);
+      await this.client.request(RpcMethod.SetOptionState,
+        [JSON.stringify(options), false, JSON.stringify(identity)], 30000);
       // 从发起启动起，必须由停止成功或内核的未运行状态正面销账；RPC 断开不等于监听已停止。
       this.localListenerMayBeActive = true;
       const raw = await this.client.request(RpcMethod.StartLocalProxy, [], 30000);
@@ -475,6 +560,8 @@ export class DesktopCoreService {
       detachDesktopLocalCoreClient();
       resetWarmUp();
       this.patch({ phase: 'error', kind: 'local', port: 0, error: errorText(e), up: 0, down: 0 });
+    } finally {
+      if (connectLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(connectLease);
     }
   }
 
@@ -759,7 +846,7 @@ export class DesktopCoreService {
         const payload = JSON.parse(await proxyPromise) as ProxyPayload;
         mode = payload.mode ?? mode;
         const map: Record<string, Proxy> = payload.proxies ?? (payload as Record<string, Proxy>);
-        const matched = selectedRouteOf(mode, payload.matchTarget ?? '', map);
+        const matched = selectedRouteOf(mode, payload.matchTarget ?? '', map, payload);
         // 明确的规则/直连目标不回落至无关 GLOBAL；查询失败才保留上次确认值。
         selectedRoute = matched;
         routeSignature = proxySelectionSignature(mode, tunnel.configRevision ?? 0, map);

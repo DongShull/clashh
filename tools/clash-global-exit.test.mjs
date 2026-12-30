@@ -163,29 +163,38 @@ function vmFixture(options = {}) {
   const calls = [];
   const snapshots = [];
   const warnings = [];
-  const actualReply = JSON.stringify({mode: 'global', proxies: {
+  const runtime = {profileId: 'A', configVersion: 'v1', configRevision: 1, runtimeToken: 'tokA'};
+  const snapshot = () => JSON.stringify({...runtime, mode: runtime.configRevision > 1 ? 'global' : 'rule', proxies: {
     GLOBAL: {name: 'GLOBAL', type: 'Selector', now: 'Auto', all: ['DIRECT', 'Auto']},
     Auto: {name: 'Auto', type: 'Fallback', now: 'node-b', all: ['node-b']},
     'node-b': {name: 'node-b', type: 'Socks5'},
   }});
+  let oldQueryReply = '';
   const client = {request: async (method, args) => {
     if (method === 'SetOptionState') {
       calls.push('set:' + JSON.parse(args[0]).mode);
+      assert.equal(args[1], false);
+      assert.deepEqual(JSON.parse(args[2]), {...runtime});
       if (options.setModeError) throw options.setModeError;
+      // A mode reload may rotate the same profile's runtime token and revision only.
+      runtime.runtimeToken = 'tokA-reloaded';
+      runtime.configRevision = 2;
       return JSON.stringify({status: 'ok'});
     }
+    if (method === 'QueryTunnelState') return JSON.stringify({...runtime});
     if (method === 'QueryProxyGroup') {
       if (options.deferredOldQuery && oldQuery === null) {
         let resolve;
         let reject;
         const promise = new Promise((a, b) => {resolve = a; reject = b;});
         oldQuery = {promise, resolve, reject};
+        oldQueryReply = snapshot();
         calls.push('query:old');
         return promise;
       }
       calls.push('query:new');
       if (options.queryError) throw options.queryError;
-      return actualReply;
+      return snapshot();
     }
     throw new Error('unexpected RPC ' + method);
   }};
@@ -193,7 +202,7 @@ function vmFixture(options = {}) {
   console.warn = (...parts) => warnings.push(parts.join(' '));
   const bindings = {
     ClashClient: {getInstance: () => client},
-    RpcMethod: {SetOptionState: 'SetOptionState', QueryProxyGroup: 'QueryProxyGroup'},
+    RpcMethod: {SetOptionState: 'SetOptionState', QueryProxyGroup: 'QueryProxyGroup', QueryTunnelState: 'QueryTunnelState'},
     I18n: {t: (key, ...args) => key + (args.length ? ': ' + args.join(' ') : '')},
     isProxyGroup: type => ['Selector', 'URLTest', 'Fallback', 'LoadBalance'].includes(type),
     ProfileRepository: class {},
@@ -208,13 +217,17 @@ function vmFixture(options = {}) {
   vm.mode = 'rule';
   vm.context = {};
   vm.loading = true;
+  vm.profileUid = runtime.profileId;
+  vm.profileCacheKey = runtime.configVersion;
+  vm.runtimeToken = runtime.runtimeToken;
+  vm.configRevision = runtime.configRevision;
   vm.groups = [
     {name: 'GLOBAL', type: 'Selector', now: 'DIRECT', all: ['DIRECT', 'Auto', 'node-a']},
     {name: 'Rules', type: 'Selector', now: 'node-a', all: ['DIRECT', 'node-a']},
   ];
   vm.proxies = {};
   vm.onChange = () => snapshots.push({mode: vm.mode, global: currentGlobal(vm)});
-  return {vm, client, calls, snapshots, warnings, get oldQuery() {return oldQuery;}, restore: () => {console.warn = originalWarn;}};
+  return {vm, client, calls, snapshots, warnings, runtime, get oldQuery() {return oldQuery;}, get oldQueryReply() {return oldQueryReply;}, restore: () => {console.warn = originalWarn;}};
 }
 
 function currentGlobal(vm) {
@@ -222,12 +235,14 @@ function currentGlobal(vm) {
   return group ? group.now : null;
 }
 
-test('mode RPC success immediately refreshes actual GLOBAL.now and publishes before persistence', async () => {
+test('mode RPC success persists before reading back and publishing actual GLOBAL.now', async () => {
   const f = vmFixture();
   try {
     await f.vm.setMode('global');
-    assert.deepEqual(f.calls, ['set:global', 'query:new', 'publish:global:Auto', 'persist:global']);
+    assert.deepEqual(f.calls, ['set:global', 'persist:global', 'query:new', 'publish:global:Auto']);
     assert.equal(f.vm.mode, 'global');
+    assert.equal(f.vm.runtimeToken, 'tokA-reloaded');
+    assert.equal(f.vm.configRevision, 2);
     assert.equal(currentGlobal(f.vm), 'Auto');
     assert.equal(f.vm.groups.length, 2);
     assert.equal(f.vm.groups.some(group => group.name === 'Rules'), false);
@@ -247,6 +262,8 @@ test('rejected Global switch keeps rule mode and old display, and emits no refre
     assert.deepEqual(f.calls, ['set:global']);
     assert.deepEqual(f.snapshots, []);
     assert.equal(f.vm.mode, 'rule');
+    assert.equal(f.vm.runtimeToken, 'tokA');
+    assert.equal(f.vm.configRevision, 1);
     assert.equal(f.vm.groups, oldGroups);
     assert.equal(currentGlobal(f.vm), 'DIRECT');
   } finally {
@@ -254,11 +271,11 @@ test('rejected Global switch keeps rule mode and old display, and emits no refre
   }
 });
 
-test('preference write failure cannot undo or delay the already confirmed switch and refresh', async () => {
+test('preference write failure cannot undo the already confirmed switch and refresh', async () => {
   const f = vmFixture({saveError: new Error('disk unavailable')});
   try {
     await f.vm.setMode('global');
-    assert.deepEqual(f.calls, ['set:global', 'query:new', 'publish:global:Auto', 'persist:global']);
+    assert.deepEqual(f.calls, ['set:global', 'persist:global', 'query:new', 'publish:global:Auto']);
     assert.equal(f.vm.mode, 'global');
     assert.equal(currentGlobal(f.vm), 'Auto');
     assert.equal(f.warnings.some(line => line.includes('持久化失败')), true);
@@ -273,13 +290,9 @@ test('a late pre-switch query cannot overwrite refreshed GLOBAL.now with DIRECT'
     const oldEpoch = f.vm.refreshEpoch;
     const oldQuery = f.vm.queryGroups(oldEpoch, f.client);
     await f.vm.setMode('global');
-    assert.deepEqual(f.calls, ['query:old', 'set:global', 'query:new', 'publish:global:Auto', 'persist:global']);
+    assert.deepEqual(f.calls, ['query:old', 'set:global', 'persist:global', 'query:new', 'publish:global:Auto']);
     assert.equal(currentGlobal(f.vm), 'Auto');
-    f.oldQuery.resolve(JSON.stringify({mode: 'rule', proxies: {
-      GLOBAL: {name: 'GLOBAL', type: 'Selector', now: 'DIRECT', all: ['DIRECT', 'node-a']},
-      Rules: {name: 'Rules', type: 'Selector', now: 'node-a', all: ['node-a']},
-      'node-a': {name: 'node-a', type: 'Socks5'},
-    }}));
+    f.oldQuery.resolve(f.oldQueryReply);
     await oldQuery;
     assert.equal(f.vm.mode, 'global');
     assert.equal(currentGlobal(f.vm), 'Auto');

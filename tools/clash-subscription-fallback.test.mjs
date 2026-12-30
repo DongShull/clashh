@@ -44,7 +44,8 @@ function fixture(handler) {
   };
   const {ProfileRepository} = run('service/ProfileRepository.ets', ['ProfileRepository'], {
     I18n, util, http, ProfileOperationQueue, parseSubscriptionQuota, ...input, ...parser,
-    ProfileType: {Remote: 'remote'}, sanitizeLogPayload: () => 'safe network failure'
+    ProfileType: {Remote: 'remote'}, sanitizeLogPayload: () => 'safe network failure',
+    validateConfigInCore: async () => ({valid: true, errorKind: '', message: '', transient: false})
   });
   const repo = new ProfileRepository({filesDir: '/fixture'});
   let saved;

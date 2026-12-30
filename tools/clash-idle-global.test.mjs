@@ -6,7 +6,7 @@ import test from 'node:test';
 const read = file => readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
 const plain = file => stripTypeScriptTypes(read(file).replace(/^import[\s\S]*?;\n/gm, '').replace(/\bexport /g, ''));
 const load = bindings => new Function(...Object.keys(bindings),
-  plain('viewmodel/MainProxyPlan') + plain('viewmodel/ProxyViewModel') +
+  plain('service/ProfileOperationLease') + plain('viewmodel/MainProxyPlan') + plain('viewmodel/ProxyViewModel') +
   ';return {parseConnections, ConnectionListStore, mainProxyPlan, ProxyViewModel};')(...Object.values(bindings));
 const I18n = {t: key => key};
 const {parseConnections, ConnectionListStore, mainProxyPlan} = load({I18n});
@@ -60,37 +60,65 @@ test('only explicit GLOBAL selection unlocks node-only switching, scoped to the 
   const saved = {};
   const calls = [];
   let current = 'one';
+  let mode = 'rule';
+  const versions = {one: 'v-one', two: 'v-two'};
+  const runtime = {
+    one: {configRevision: 1, runtimeToken: 'tok-one'},
+    two: {configRevision: 1, runtimeToken: 'tok-two'}
+  };
+  const identity = (uid = current) => ({
+    profileId: uid, configVersion: versions[uid], configRevision: runtime[uid].configRevision,
+    runtimeToken: runtime[uid].runtimeToken
+  });
   const client = {async request(method, args) {
     calls.push(method);
     if (method === 'ChangeProxy') {
-      assert.deepEqual(args,['GLOBAL','A']);
+      assert.deepEqual(args,['GLOBAL','A',JSON.stringify(identity())]);
       proxies.GLOBAL.now = args[1];
       return '{"status":"ok"}';
     }
     if (method === 'SetOptionState') {
       assert.equal(saved[current], 'A');
+      assert.equal(args[0], JSON.stringify({mode: 'global'}));
+      assert.equal(args[1], false);
+      assert.deepEqual(JSON.parse(args[2]), identity());
+      mode = 'global';
+      runtime[current].configRevision++;
+      runtime[current].runtimeToken = 'tok-' + current + '-reloaded';
       return '{"status":"ok"}';
     }
-    return JSON.stringify({proxies, mode:calls.includes('SetOptionState') ? 'global' : 'rule'});
+    if (method === 'QueryTunnelState') return JSON.stringify(identity());
+    assert.equal(method, 'QueryProxyGroup');
+    return JSON.stringify({...identity(), proxies, mode});
   }};
   const {ProxyViewModel} = load({
     I18n, ClashClient:{getInstance:()=>client}, isProxyGroup:t=>t==='Selector',
-    RpcMethod:{ChangeProxy:'ChangeProxy',QueryProxyGroup:'QueryProxyGroup',SetOptionState:'SetOptionState'},
-    waitForPreviewReadLease:async()=>1,releaseProfileLease:()=>{},ensureCoreProfile:async()=>client,
+    RpcMethod:{ChangeProxy:'ChangeProxy',QueryProxyGroup:'QueryProxyGroup',SetOptionState:'SetOptionState',QueryTunnelState:'QueryTunnelState'},
+    ensureCoreProfile:async()=>client,
     notifyProxyModeChanged:()=>{},saveRuntimeMode:async()=>{},
     ProfileRepository:class {
       async list(){return {current,profiles:[{uid:current,proxySelected:{GLOBAL:saved[current]}}]};}
-      async setProxySelection(id,group,node){assert.equal(group,'GLOBAL');saved[id]=node;}
+      async profileContentVersion(uid){return versions[uid] ?? '';}
+      async setProxySelection(id,group,node,expectedIdentity,kernelGuard){
+        assert.equal(group,'GLOBAL');
+        assert.deepEqual(expectedIdentity,identity(id));
+        assert.equal(typeof kernelGuard,'function');
+        assert.equal(await kernelGuard(expectedIdentity),true);
+        saved[id]=node;
+      }
     }
   });
   const vm = new ProxyViewModel();
   await vm.refresh({});
   assert.equal(vm.needsGlobalChoice(),true);
-  assert.deepEqual(calls,['QueryProxyGroup']);
+  assert.deepEqual(calls,['QueryTunnelState','QueryProxyGroup']);
   await vm.selectProxy('GLOBAL','A');
   assert.equal(vm.needsGlobalChoice(),false);
+  assert.equal(saved.one,'A');
   await vm.setMode('global');
   assert.equal(vm.mode,'global');
+  assert.equal(vm.runtimeToken,'tok-one-reloaded');
+  assert.equal(vm.configRevision,2);
   calls.length = 0;
   current = 'two';
   await vm.refresh({});
@@ -138,7 +166,7 @@ test('tapping Global opens a node-only selector without applying a mode until a 
     const events = [];
     const vm = {expanded:new Set(),needsGlobalChoice:()=>true,
       toggleGroup(name){this.expanded.add(name);},setMode:async target=>events.push(target)};
-    const page = {vm,mode,toast:key=>events.push(key),syncViewState:()=>{}};
+    const page = {vm,mode,toast:key=>events.push(key),syncViewState:()=>{},publishQuickProbe:()=>{},scheduleViewSync:()=>{}};
     await setMode.call(page,'global');
     await setMode.call(page,'global');
     assert.equal(vm.expanded.has('GLOBAL'),true);

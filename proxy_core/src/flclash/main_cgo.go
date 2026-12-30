@@ -87,7 +87,7 @@ func shutdownClash(env js.Env, this js.Value, args []js.Value) any {
 	return nil
 }
 
-// loadConfig：从应用 profiles 目录加载指定配置
+// loadConfig：从应用 profiles 目录加载指定配置；成功后基于文件内容 hash 签发新运行身份。
 func loadConfig(env js.Env, this js.Value, args []js.Value) any {
 	if len(args) < 1 {
 		return `{"status":"invalid","error":"缺少配置 id"}`
@@ -96,15 +96,15 @@ func loadConfig(env js.Env, this js.Value, args []js.Value) any {
 	if !validNativeID(profileID) {
 		return `{"status":"invalid","error":"配置 id 无效"}`
 	}
-	raw := getRawConfigWithId(profileID)
-	if raw == nil {
-		return `{"status":"invalid","error":"配置不存在"}`
-	}
-	if err := applyConfig(raw); err != nil {
+	if err := loadProfileConfig(profileID); err != nil {
 		return updateConfigResult(err)
 	}
-	state.CurrentState.CurrentProfileName = profileID
 	return `{"status":"ok"}`
+}
+
+// getRuntimeIdentity：同步返回 Go 内核当前实际生效的配置身份（JSON 字符串）。
+func getRuntimeIdentity(env js.Env, this js.Value, args []js.Value) any {
+	return activeRuntimeIdentity.identityJSON()
 }
 
 // validateConfig：校验配置
@@ -234,6 +234,7 @@ func getExternalProviders(env js.Env, this js.Value, args []js.Value) any {
 }
 
 // updateExternalProvider：异步刷新指定外部供应商（成功返回空串，失败返回脱敏错误文本）
+// 可选第二参数为身份 JSON 字符串；旧单参调用捕获调用瞬间的当前身份快照，并在刷新结束后复验。
 func updateExternalProvider(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
@@ -245,7 +246,17 @@ func updateExternalProvider(env js.Env, this js.Value, args []js.Value) any {
 		promise.Resolve("invalid provider name")
 		return promise
 	}
-	handleUpdateExternalProvider(name, func(errMsg string) {
+	assertion := activeIdentityAssertion()
+	if len(args) > 1 {
+		identityJSON, _ := napi.GetValueStringUtf8(env.Env, args[1].Value)
+		decoded, err := decodeIdentityValue(identityJSON)
+		if err != nil {
+			promise.Resolve(newIdentityMismatchError("身份参数格式错误").Error())
+			return promise
+		}
+		assertion = decoded
+	}
+	handleUpdateExternalProvider(name, assertion, func(errMsg string) {
 		promise.Resolve(errMsg)
 	})
 	return promise
@@ -357,6 +368,7 @@ func drainLogs(env js.Env, this js.Value, args []js.Value) any {
 }
 
 // updateProvider：异步更新指定供应商；成功 Resolve(nil)，失败以真实 err 文本 Reject。
+// 可选第二参数为身份 JSON 字符串；旧单参调用捕获当前身份快照并在刷新结束后复验。
 func updateProvider(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
@@ -368,8 +380,18 @@ func updateProvider(env js.Env, this js.Value, args []js.Value) any {
 		promise.Reject("供应商名称无效")
 		return promise
 	}
+	assertion := activeIdentityAssertion()
+	if len(args) > 1 {
+		identityJSON, _ := napi.GetValueStringUtf8(env.Env, args[1].Value)
+		decoded, err := decodeIdentityValue(identityJSON)
+		if err != nil {
+			promise.Reject(newIdentityMismatchError("身份参数格式错误").Error())
+			return promise
+		}
+		assertion = decoded
+	}
 	go func() {
-		if err := handleUpdateProvider(name); err != nil {
+		if err := handleUpdateProvider(name, assertion); err != nil {
 			promise.Reject(err.Error())
 			return
 		}
@@ -430,6 +452,7 @@ func init() {
 	tunnel.RegisterClashHTCPProbe(tunprobe.ObserveTCPStage, tunprobe.ObserveGroupDialError)
 	fdbased.RegisterRawIPTUNProbe(tunprobe.Enabled, tunprobe.RX, tunprobe.TX, tunprobe.RXError, tunprobe.TXError)
 	entry.Export("initClash", js.AsCallback(initClash))
+	entry.Export("getRuntimeIdentity", js.AsCallback(getRuntimeIdentity))
 	entry.Export("startTun", js.AsCallback(startTun))
 	entry.Export("getTunStartupStatus", js.AsCallback(getTunStartupStatus))
 	entry.Export("getTunDiagnostics", js.AsCallback(func(env js.Env, this js.Value, args []js.Value) any {

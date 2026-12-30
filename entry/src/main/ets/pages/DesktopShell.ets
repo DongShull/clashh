@@ -1,3 +1,5 @@
+import { AppReleaseNotice } from '../components/AppReleaseNotice';
+import { externalImportInbox } from '../service/ExternalImport';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { desktopCore, DesktopCoreSnapshot } from '../desktop/DesktopCoreService';
@@ -26,7 +28,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'proxy', index: '02', zh: '代理', en: 'Proxy', hintZh: '代理组、节点与延迟', hintEn: 'Groups, nodes and latency' },
   { key: 'config', index: '03', zh: '配置', en: 'Profiles', hintZh: '订阅、文件与规则', hintEn: 'Subscriptions, files and rules' },
   { key: 'monitor', index: '04', zh: '监控', en: 'Monitor', hintZh: '连接、日志与诊断', hintEn: 'Connections, logs and diagnostics' },
-  { key: 'traffic', index: '05', zh: '流量', en: 'Traffic', hintZh: '本机接管流量账本', hintEn: 'Local ClashH traffic ledger' },
+  { key: 'traffic', index: '05', zh: '流量', en: 'Traffic', hintZh: '本机接管流量账本', hintEn: 'Local ClashBorbo traffic ledger' },
   { key: 'settings', index: '06', zh: '设置', en: 'Settings', hintZh: '网络、外观与备份', hintEn: 'Network, appearance and backup' }
 ];
 
@@ -41,8 +43,12 @@ struct DesktopShell {
   @State winHeight: number = 820;
   @State snap: DesktopCoreSnapshot = desktopCore.state();
   @State appVersion: string = '';
+  @StorageProp('ClashH.newReleaseTag') private updateTag: string = '';
+  @StorageProp('ClashH.ignoredReleaseTag') private ignoredUpdateTag: string = '';
   @StorageProp('ClashH.desktop.systemDark') systemDark: boolean = false;
   @StorageProp('ClashH.desktop.systemLanguage') @Watch('onSystemLanguageChanged') systemLanguage: string = 'zh';
+  // 宿主前后台状态由 EntryAbility 维护；缺省按前台处理，桌面代理页仅在可见且前台时保持活跃。
+  @StorageProp('ClashH.appForeground') private appForeground: boolean = true;
   // PC 全局快捷键由 DesktopPlatformService 处理；这里只响应已通过系统校验的导航事件。
   @StorageLink('ClashH.desktop.hotkeyEpoch') @Watch('onHotkeyEpoch') hotkeyEpoch: number = 0;
   @StorageLink('ClashH.desktop.hotkeyTab') hotkeyTab: string = 'overview';
@@ -56,7 +62,11 @@ struct DesktopShell {
   };
   private coreListener: (state: DesktopCoreSnapshot) => void = (state: DesktopCoreSnapshot): void => { this.snap = state; };
 
+  @StorageProp('ClashH.externalImportEpoch') @Watch('onExternalImport') private importEpoch: number = 0;
+  private onExternalImport(): void { if (externalImportInbox.hasPending()) this.go('config'); }
+
   aboutToAppear(): void {
+    this.onExternalImport();
     // 使用组件所在窗口的宿主 UIAbility 上下文；遗留 getContext 在此入口下取不到可写的 filesDir。
     this.abilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
@@ -221,6 +231,11 @@ struct DesktopShell {
     }
   }
 
+  /** 桌面代理页只在代理标签可见且宿主处于前台时活跃；其他标签和后台由 ProxyPage 的 @Watch 暂停。 */
+  private proxyPageActive(): boolean {
+    return this.activeTab === 'proxy' && this.appForeground;
+  }
+
   @Builder
   private navButton(item: NavItem) {
     Button() {
@@ -261,7 +276,7 @@ struct DesktopShell {
           .objectFit(ImageFit.Contain)
         if (!this.narrowNav()) {
           Column({ space: 1 }) {
-            Text('ClashH').fontSize(this.fs(19)).fontWeight(FontWeight.Bold).fontColor(this.p().text)
+            Text('ClashBorbo').fontSize(this.fs(19)).fontWeight(FontWeight.Bold).fontColor(this.p().text)
             Text(this.appVersion || L(this.lang(), '版本未知', 'Unknown version')).fontSize(this.fs(11)).fontColor(this.p().muted)
           }.alignItems(HorizontalAlign.Start)
         }
@@ -289,26 +304,38 @@ struct DesktopShell {
       this.sidebar()
       Column() {
       Column() {
-        if (!this.loaded) {
-          Column({ space: 12 }) {
-            LoadingProgress().width(32).height(32).color(this.p().accent)
-            Text(L(this.lang(), '正在加载桌面工作区…', 'Loading desktop workspace…')).fontSize(14).fontColor(this.p().secondary)
-          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-        } else if (this.activeTab === 'overview') {
-          OverviewPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 850, active: true, onNavigate: (tab: string): void => { this.go(tab); } })
-        } else if (this.activeTab === 'proxy' && this.abilityContext !== null) {
-          ProxyPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 1000, active: true, onNavigate: (tab: string): void => { this.go(tab); } })
-        } else if (this.activeTab === 'config' && this.abilityContext !== null) {
-          ConfigPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true })
-        } else if (this.activeTab === 'monitor' && this.abilityContext !== null) {
-          MonitorPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true,
-            wide: this.winWidth >= 1460, initialTab: this.monitorStartTab, initialLogAuto: this.prefs.logAuto, initialLogInterval: this.prefs.logInterval, initialLogLevel: this.prefs.logLevel, initialLogMask: this.prefs.logMask,
-            onLogPrefsChanged: (auto: boolean, interval: number, level: string, mask: boolean): void => { this.setLogPrefs(auto, interval, level, mask); } })
-        } else if (this.activeTab === 'traffic' && this.abilityContext !== null) {
-          TrafficPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true })
-        } else if (this.activeTab === 'settings' && this.abilityContext !== null) {
-          SettingsPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 900, active: true, theme: this.prefs.theme, language: this.prefs.language, onThemeChange: (v: string): void => { this.setTheme(v); }, onLanguageChange: (v: string): void => { this.setLanguage(v); }, onFontChange: (v: number): void => { this.setFont(v); }, onResetPrefs: (): Promise<void> => this.resetAllPrefs() })
-        }
+        Column() {
+          if (this.updateTag.length > 0 && this.updateTag !== this.ignoredUpdateTag) {
+            AppReleaseNotice({
+              desktop: true,
+              lang: this.lang(),
+              dark: this.darkMode(),
+              fontScale: this.prefs.fontSize
+            })
+          }
+        }.width('100%')
+        Column() {
+          if (!this.loaded) {
+            Column({ space: 12 }) {
+              LoadingProgress().width(32).height(32).color(this.p().accent)
+              Text(L(this.lang(), '正在加载桌面工作区…', 'Loading desktop workspace…')).fontSize(14).fontColor(this.p().secondary)
+            }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+          } else if (this.activeTab === 'overview') {
+            OverviewPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 850, active: true, onNavigate: (tab: string): void => { this.go(tab); } })
+          } else if (this.activeTab === 'proxy' && this.abilityContext !== null) {
+            ProxyPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 1000, active: this.proxyPageActive(), onNavigate: (tab: string): void => { this.go(tab); } })
+          } else if (this.activeTab === 'config' && this.abilityContext !== null) {
+            ConfigPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true })
+          } else if (this.activeTab === 'monitor' && this.abilityContext !== null) {
+            MonitorPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true,
+              wide: this.winWidth >= 1460, initialTab: this.monitorStartTab, initialLogAuto: this.prefs.logAuto, initialLogInterval: this.prefs.logInterval, initialLogLevel: this.prefs.logLevel, initialLogMask: this.prefs.logMask,
+              onLogPrefsChanged: (auto: boolean, interval: number, level: string, mask: boolean): void => { this.setLogPrefs(auto, interval, level, mask); } })
+          } else if (this.activeTab === 'traffic' && this.abilityContext !== null) {
+            TrafficPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true })
+          } else if (this.activeTab === 'settings' && this.abilityContext !== null) {
+            SettingsPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 900, active: true, theme: this.prefs.theme, language: this.prefs.language, onThemeChange: (v: string): void => { this.setTheme(v); }, onLanguageChange: (v: string): void => { this.setLanguage(v); }, onFontChange: (v: number): void => { this.setFont(v); }, onResetPrefs: (): Promise<void> => this.resetAllPrefs() })
+          }
+        }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 })
       }.width('100%').constraintSize({ maxWidth: 1240 }).height('100%').backgroundColor(this.p().bg)
       }.layoutWeight(1).height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.p().bg)
     }.width('100%').height('100%').backgroundColor(this.p().bg)

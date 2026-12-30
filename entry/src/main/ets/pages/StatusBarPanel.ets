@@ -26,7 +26,7 @@ struct StatusBarPanel {
         Row({ space: 8 }) {
           Text('C').fontSize(15).fontWeight(FontWeight.Bold).fontColor('#0B1828').width(26).height(26)
             .textAlign(TextAlign.Center).backgroundColor(this.accent).borderRadius(8)
-          Text('ClashH').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.textColor)
+          Text('ClashBorbo').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.textColor)
           Text(this.tr('桌面快捷面板  ·  HarmonyOS PC', 'Desktop quick panel  ·  HarmonyOS PC')).fontSize(11).fontColor(this.secondary).layoutWeight(1)
           Text('2in1').fontSize(10).fontWeight(FontWeight.Medium).fontColor(this.accent).padding({ left: 7, right: 7, top: 3, bottom: 3 })
             .backgroundColor('#183552').borderRadius(10)
@@ -37,7 +37,7 @@ struct StatusBarPanel {
             Text(this.tr('回到控制台  /  BACK TO CLASHH', 'BACK TO CLASHH  /  MAIN WINDOW')).fontSize(10).fontWeight(FontWeight.Medium).fontColor(this.accent)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text('Ctrl + Shift + H').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.textColor)
-            Text(this.tr('唤起主窗口 · 右键点击状态栏图标也可显示 ClashH', 'Reveal the main window · Right-click the status bar icon to show ClashH'))
+            Text(this.tr('唤起主窗口 · 右键点击状态栏图标也可显示 ClashBorbo', 'Reveal the main window · Right-click the status bar icon to show ClashBorbo'))
               .fontSize(11).fontColor(this.secondary).lineHeight(16).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           Column({ space: 2 }) {

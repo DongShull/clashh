@@ -4,31 +4,8 @@
 package main
 
 import (
-	"encoding/json"
 	"time"
 )
-
-// ConfigExtendedParams：配置增强参数（来自 UI）
-type ConfigExtendedParams struct {
-	IsPatch      bool              `json:"is-patch"`
-	IsCompatible bool              `json:"is-compatible"`
-	SelectedMap  map[string]string `json:"selected-map"`
-	TestURL      *string           `json:"test-url"`
-	OverrideDns  bool              `json:"override-dns"`
-}
-
-// GenerateConfigParams：生成配置参数
-type GenerateConfigParams struct {
-	ProfileId string               `json:"profile-id"`
-	Config    json.RawMessage      `json:"config"`
-	Params    ConfigExtendedParams `json:"params"`
-}
-
-// ChangeProxyParams：切换节点参数
-type ChangeProxyParams struct {
-	GroupName *string `json:"group-name"`
-	ProxyName *string `json:"proxy-name"`
-}
 
 // TestDelayParams：单节点测速参数
 type TestDelayParams struct {

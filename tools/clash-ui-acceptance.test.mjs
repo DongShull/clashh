@@ -169,7 +169,7 @@ test('About title and scroll use edge-to-edge native title style with measured s
 
 test('About renders combined project/core, actual version, owner and grouped link rows with disclaimer in header', () => {
   const about=read('pages/AboutPage.ets');
-  assert.match(about,/about_project/); assert.match(about,/Span\('ClashH'\).*fontWeight\(FontWeight.Medium\)/); assert.match(about,/Span\(' · mihomo'\)/);
+  assert.match(about,/about_project/); assert.match(about,/Span\('ClashBorbo'\).*fontWeight\(FontWeight.Medium\)/); assert.match(about,/Span\(' · mihomo'\)/);
   assert.match(about,/about_version[^\n]*this\.appVersion/);
   assert.match(about,/about_stack[^\n]*ArkTS · ArkUI · NAPI/);
   assert.match(about,/about_author[^\n]*LanceC417/);

@@ -1,3 +1,5 @@
+import { initReleaseCheck, checkAppRelease, releaseCheckUiUnavailable } from '../service/AppReleaseCheck';
+import { externalImportInbox } from '../service/ExternalImport';
 import { hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../common/FirstLaunchPrivacy';
 // EntryAbility：应用入口
 // 负责初始化断点系统、全局状态并加载主界面；
@@ -72,9 +74,12 @@ export default class EntryAbility extends UIAbility {
   private privacyAccepted: boolean = false;
   private privacyBusinessStarted: boolean = false;
   private desktopWindowReady: boolean = false;
+  private releaseCheckUiReady: boolean = false;
+  private releaseCheckPending: boolean = false;
   private readonly onPrivacyAccepted = (): void => {
     this.privacyAccepted = hasAcceptedPrivacy(this.context);
     if (!this.privacyAccepted) return;
+    this.triggerAutoReleaseCheck();
     this.startPrivacyBusiness();
     if (this.desktopDesignPreview && this.desktopWindowReady) this.startDesktopPlatform();
     if (AppStorage.get<boolean>('ClashH.appForeground') === true) subscriptionAutoCheck.resume(this.context);
@@ -99,6 +104,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
     AppStorage.setOrCreate<number>('ClashH.networkLossEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', 0);
+    if (want.uri) externalImportInbox.offer(want.uri);
     if (this.desktopDesignPreview) {
       AppStorage.setOrCreate<boolean>('ClashH.desktop.systemDark',
         this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
@@ -106,6 +112,19 @@ export default class EntryAbility extends UIAbility {
     }
     if (!this.desktopDesignPreview) this.registerCardCommands();
     if (this.privacyAccepted) this.startPrivacyBusiness();
+  }
+
+  private flushPendingReleaseCheck(): void {
+    if (!this.releaseCheckPending || !this.releaseCheckUiReady || !this.privacyAccepted) return;
+    this.releaseCheckPending = false;
+    void checkAppRelease(false);
+  }
+
+  private triggerAutoReleaseCheck(): void {
+    if (!this.privacyAccepted) return;
+    this.releaseCheckPending = true;
+    if (!this.releaseCheckUiReady) return;
+    this.flushPendingReleaseCheck();
   }
 
   private startPrivacyBusiness(): void {
@@ -134,6 +153,7 @@ export default class EntryAbility extends UIAbility {
    */
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'onNewWant');
+    const imported = want.uri ? externalImportInbox.offer(want.uri) : false;
     if (this.desktopDesignPreview) {
       AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
       AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
@@ -144,7 +164,7 @@ export default class EntryAbility extends UIAbility {
     // 不依赖 targetPage 参数：官方 FAQ 显示 router 参数在 onCreate / onNewWant 里
     // 的挂载位置可能不同（后者常包在 parameters.params 的 JSON 字符串里）。
     // 应用目前没有其它深链接入口，被再次拉起时回到首页就是期望行为。
-    AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', Date.now());
+    if (!imported) AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', Date.now());
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
     AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
   }
@@ -231,6 +251,10 @@ export default class EntryAbility extends UIAbility {
       }
       // UIContext 就绪后使用实例级 MediaQuery（全局接口自 API 18 起已弃用）。
       if (!this.desktopDesignPreview) breakpointSystem.start(windowStage.getMainWindowSync().getUIContext());
+      // PersistentStorage 依赖 UI 实例与 UIContext，必须在 loadContent 成功回调之后再初始化。
+      this.releaseCheckUiReady = true;
+      initReleaseCheck();
+      if (this.privacyAccepted) this.triggerAutoReleaseCheck();
       if (this.desktopDesignPreview) {
         this.desktopWindowReady = true;
         if (this.privacyAccepted) this.startDesktopPlatform();
@@ -278,6 +302,9 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     hilog.info(0x0000, TAG, 'onWindowStageDestroy');
     this.desktopWindowReady = false;
+    this.releaseCheckUiReady = false;
+    this.releaseCheckPending = false;
+    releaseCheckUiUnavailable();
     this.clearStartWindowTimer();
     if (this.desktopDesignPreview && this.privacyBusinessStarted) {
       // 窗口销毁前注销状态栏/热键；保留用户偏好，下一 WindowStage 成功后按偏好恢复。
@@ -309,6 +336,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(0x0000, TAG, 'onForeground');
+    if (this.privacyAccepted) this.triggerAutoReleaseCheck();
     if (this.desktopDesignPreview) {
       AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
       AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());

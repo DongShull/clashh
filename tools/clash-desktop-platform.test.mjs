@@ -388,13 +388,13 @@ test('status-bar registration encodes the real icons, quick panel target and men
   assert.deepEqual(added[0][2], {
     icons: { white: h.pixels[0], black: h.pixels[1] },
     quickOperation: {
-      title: 'ClashH', height: 300, abilityName: 'ClashStatusBarAbility', moduleName: 'entry', loadingStatus: false
+      title: 'ClashBorbo', height: 300, abilityName: 'ClashStatusBarAbility', moduleName: 'entry', loadingStatus: false
     },
     statusBarGroupMenu: [[{
-      title: '显示 ClashH',
+      title: '显示 ClashBorbo',
       menuAction: { abilityName: 'EntryAbility', moduleName: 'entry' }
     }]],
-    hoverTips: 'ClashH · Ctrl+Shift+H'
+    hoverTips: 'ClashBorbo · Ctrl+Shift+H'
   });
 
   await h.service.removeStatusBar();
@@ -426,7 +426,7 @@ test('status-bar add failure reports the mapped foreground error without claimin
   assert.equal(snapshot.statusBarState, 'error');
   assert.equal(snapshot.statusBarRegistered, false);
   assert.equal(snapshot.statusBarBusy, false);
-  assert.equal(snapshot.statusBarMessage, '注册状态栏图标失败：当前无前台窗口，请先显示 ClashH 主窗口后重试');
+  assert.equal(snapshot.statusBarMessage, '注册状态栏图标失败：当前无前台窗口，请先显示 ClashBorbo 主窗口后重试');
   assert.equal(h.call('status.add').length, 1);
   assert.equal(snapshot.autoStartupState, 'available');
   assert.equal(snapshot.autoStartupQueried, true);
@@ -454,7 +454,7 @@ test('failed status-bar removal preserves registration and the real error even d
   assert.equal(snapshot.statusBarRegistered, true);
   assert.equal(snapshot.statusBarState, 'error');
   assert.equal(snapshot.statusBarBusy, false);
-  assert.equal(snapshot.statusBarMessage, '移除状态栏图标失败：当前无前台窗口，请先显示 ClashH 主窗口后重试');
+  assert.equal(snapshot.statusBarMessage, '移除状态栏图标失败：当前无前台窗口，请先显示 ClashBorbo 主窗口后重试');
   assert.equal(snapshot.hotkeyActiveCount, 7, 'status-bar failure does not tear down shortcuts');
 
   await h.service.onMainWindowDestroyed();
@@ -879,7 +879,7 @@ test('auto-startup uses only the two read APIs and reflects enabled then disable
   assert.equal(snapshot.autoStartupEnabled, true);
   assert.equal(snapshot.autoStartupQueried, true);
   assert.equal(snapshot.autoStartupBusy, false);
-  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashH 已开启开机自启');
+  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashBorbo 已开启开机自启');
   assert.equal(snapshot.statusBarRegistered, true);
   assert.equal(snapshot.hotkeyActiveCount, 7);
 
@@ -893,7 +893,7 @@ test('auto-startup uses only the two read APIs and reflects enabled then disable
   assert.equal(snapshot.autoStartupEnabled, false);
   assert.equal(snapshot.autoStartupQueried, true);
   assert.equal(snapshot.autoStartupBusy, false);
-  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashH 未开启开机自启');
+  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashBorbo 未开启开机自启');
   assert.equal(snapshot.statusBarRegistered, true, 'querying startup state does not change other enhancements');
   assert.equal(snapshot.hotkeyActiveCount, 7);
 });
@@ -937,7 +937,7 @@ test('unsupported auto-startup query is unavailable, a rejected query is error w
   assert.equal(snapshot.autoStartupEnabled, true);
   assert.equal(snapshot.autoStartupQueried, true);
   assert.equal(snapshot.autoStartupBusy, false);
-  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashH 已开启开机自启');
+  assert.equal(snapshot.autoStartupMessage, '系统记录：ClashBorbo 已开启开机自启');
 });
 
 // ---------- ArkUI 控件：响应式快照与字号缩放 ----------
@@ -1282,8 +1282,8 @@ test('status-bar language follows saved app preference across processes via atom
   let state = h.service.state();
   assert.equal(state.statusBarRegistered, true);
   let add = h.call('status.add')[0][2];
-  assert.equal(add.statusBarGroupMenu[0][0].title, 'Show ClashH');
-  assert.equal(add.quickOperation.title, 'ClashH', 'brand name and panel target stay stable');
+  assert.equal(add.statusBarGroupMenu[0][0].title, 'Show ClashBorbo');
+  assert.equal(add.quickOperation.title, 'ClashBorbo', 'brand name and panel target stay stable');
   await flushMicrotasks(20);
   const mirrorPath = h.context.filesDir + '/clashh_desktop_language.mirror';
   assert.equal(h.fileMock.files.get(mirrorPath), 'en');
@@ -1295,14 +1295,14 @@ test('status-bar language follows saved app preference across processes via atom
   await h.service.syncAppLanguage('zh');
   const updates = h.call('status.updateMenu');
   assert.ok(updates.length >= 1);
-  assert.equal(updates.at(-1)[2][0][0].title, '显示 ClashH');
+  assert.equal(updates.at(-1)[2][0][0].title, '显示 ClashBorbo');
   assert.equal(h.fileMock.files.get(mirrorPath), 'zh');
   assert.equal(extensionView.readLanguageMirror({ filesDir: h.context.filesDir }), 'zh');
   await h.service.syncAppLanguage('auto', 'en-US');
-  assert.equal(h.call('status.updateMenu').at(-1)[2][0][0].title, 'Show ClashH');
+  assert.equal(h.call('status.updateMenu').at(-1)[2][0][0].title, 'Show ClashBorbo');
   assert.equal(h.fileMock.files.get(mirrorPath), 'en');
   await h.service.syncAppLanguage('auto', 'zh-CN');
-  assert.equal(h.call('status.updateMenu').at(-1)[2][0][0].title, '显示 ClashH');
+  assert.equal(h.call('status.updateMenu').at(-1)[2][0][0].title, '显示 ClashBorbo');
   assert.equal(h.fileMock.files.get(mirrorPath), 'zh');
   assert.equal(h.call('prefs.put').filter(entry => entry[1] === 'clashh_desktop').length, 0, 'desktop language sync never writes UI or phone preferences');
   assert.equal(extensionView.readLanguageMirror({ filesDir: '/missing' }), 'zh', 'missing mirror falls back to zh');

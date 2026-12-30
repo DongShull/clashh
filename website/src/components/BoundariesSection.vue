@@ -6,7 +6,7 @@ const boundaries = [
   {
     label: '发布方式',
     title: 'HAP 需要自行签名',
-    text: '历史手机和平板版 v0.3.1、电脑预览版 v0.2.1 分别发布；最新源码已统一到 main v0.4.0。历史下载请核对 SHA256SUMS.txt 后自行签名。',
+    text: '手机、平板及鸿蒙电脑统一 v0.4.1，历史版本继续保留。下载请核对 SHA256SUMS.txt 后自行签名。',
   },
   {
     label: '服务边界',
@@ -48,7 +48,7 @@ const boundaries = [
               源码与构建产物
             </span>
             <h3>选择对应设备的版本</h3>
-            <p>已发布的安装包不包含最新的内核依赖更新。建议开发者从对应分支构建并自行签名。</p>
+            <p>统一版本包含对应内核及适配补丁，开发者可从对应标签构建并自行签名。</p>
             <div class="source-card__actions">
               <a class="btn btn--light" :href="DOCS.build" target="_blank" rel="noopener noreferrer">
                 构建指南

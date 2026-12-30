@@ -5,10 +5,12 @@ import { DESKTOP, MOBILE_RELEASE, NAV_LINKS, REPO_URL } from '../website/src/dat
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
-test('desktop invitation links to the historical preview, unified main guide and public feedback form', () => {
+test('desktop invitation links to unified release, main guide and public feedback form', () => {
   assert.ok(NAV_LINKS.some(item => item.id === 'desktop'));
   assert.equal(DESKTOP.release, REPO_URL + '/releases/tag/' + DESKTOP.version);
-  assert.notEqual(MOBILE_RELEASE, DESKTOP.release);
+  assert.equal(MOBILE_RELEASE, DESKTOP.release);
+  assert.equal(DESKTOP.version, 'v0.4.1');
+  assert.equal(DESKTOP.build, '1000016');
   assert.match(DESKTOP.source, /tree[/]main$/);
   assert.ok(DESKTOP.guide.endsWith('/user-guide.md#真机验收清单'));
   const form = new URL(DESKTOP.feedback).searchParams.get('template');

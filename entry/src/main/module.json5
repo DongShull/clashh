@@ -34,6 +34,16 @@
           {
             "entities": ["entity.system.home"],
             "actions": ["action.system.home"]
+          },
+          {
+            "entities": ["entity.system.browsable"],
+            "actions": ["ohos.want.action.viewData"],
+            "uris": [
+              { "scheme": "clashborbo", "host": "import" },
+              { "scheme": "clashbrobo", "host": "import" },
+              { "scheme": "clashh", "host": "install-config" },
+              { "scheme": "clash", "host": "install-config" }
+            ]
           }
         ]
       }

@@ -20,9 +20,6 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
-// homeDir：应用数据目录（全局）
-var homeDir = ""
-
 // GetHomeDir：获取应用数据目录
 func GetHomeDir() string {
 	return homeDir
@@ -70,11 +67,10 @@ func toExternalProvider(p P.ProxyProvider) (*ExternalProvider, error) {
 //   - lastAppliedSelections 保存已生效的显式选择和等待动态节点恢复的手动选择。
 //   - configLock 保护 currentConfig，applyLock 串行化配置/选择/DNS 应用。
 var (
-	configLock            sync.RWMutex
-	currentConfig         *config.Config
-	lastAppliedRaw        *config.RawConfig
-	lastAppliedSelections map[string]string
-	applyLock             sync.Mutex
+	configLock           sync.RWMutex
+	currentConfig        *config.Config
+	lastAppliedRaw       *config.RawConfig
+	lastAppliedProfileID string
 )
 
 // getCurrentConfig：返回当前期望配置（可能为 nil）
@@ -102,19 +98,9 @@ func runtimeSafeConfig(cfg *config.Config) *config.Config {
 	return &effective
 }
 
-func applyConfig(rawConfig *config.RawConfig) error {
-	return applyConfigWithSelections(rawConfig, nil)
-}
-
-func applyConfigWithSelections(rawConfig *config.RawConfig, selected map[string]string) error {
-	applyLock.Lock()
-	defer applyLock.Unlock()
-	return applyConfigLocked(rawConfig, selected, state.CurrentState.SystemDns)
-}
-
 // DNS/selection callers serialize via applyLock so a reload cannot clobber
 // the proxy choice or accidentally replay another profile's app-composed config.
-func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, customDNS string) error {
+func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, customDNS string, profileID string) error {
 
 	if homeDir == "" {
 		return fmt.Errorf("内核尚未初始化")
@@ -124,7 +110,9 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 		return err
 	}
 
-	cfg, err := config.ParseRawConfig(runtimeProfileWithDNS(*rawConfig, customDNS))
+	cfg, err := config.ParseRawConfigWithOptions(runtimeProfileWithDNS(*rawConfig, customDNS), config.ParseOptions{
+		ProviderNamespace: profileID,
+	})
 	if err != nil {
 		return err
 	}
@@ -145,6 +133,7 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 	// GLOBAL value cannot override the validated manual/inherited route.
 	lastAppliedSelections = applyExplicitSelections(cfg.Proxies, prepared)
 	lastAppliedRaw = rawConfig
+	lastAppliedProfileID = profileID
 
 	// 运行中：executor 只更新代理/规则/DNS，代理监听器按新配置重建一次（不碰 TUN）。
 	if coreIsRunning() {
@@ -157,6 +146,47 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 	return nil
 }
 
+// applyProfileConfigUpdate 串行完成解析应用、配置身份签发与状态写入；
+// 失败时不会更新 activeRuntimeIdentity，也不会改写 CurrentProfileName。
+func applyProfileConfigUpdate(rawConfig *config.RawConfig, selected map[string]string, profileID, configVersion string, configRevision int64, content []byte) error {
+	applyLock.Lock()
+	defer applyLock.Unlock()
+	if err := applyConfigLocked(rawConfig, selected, state.CurrentState.SystemDns, profileID); err != nil {
+		return err
+	}
+	activeRuntimeIdentity.commit(profileID, configVersion, configRevision, contentVersionHash(content))
+	if profileID != "" {
+		state.CurrentState.CurrentProfileName = profileID
+	}
+	return nil
+}
+
+// loadProfileConfig 从 profiles/<id>.yaml 加载配置；成功后按文件内容 hash 更新版本并签发新 token。
+func loadProfileConfig(profileID string) error {
+	if !validNativeID(profileID) {
+		return fmt.Errorf("配置 id 无效")
+	}
+	path := getProfilePath(profileID)
+	bytes, err := readFile(path)
+	if err != nil {
+		log.Errorln("读取配置失败: %v", err)
+		return fmt.Errorf("配置不存在")
+	}
+	raw, err := config.UnmarshalRawConfig(bytes)
+	if err != nil {
+		log.Errorln("解析配置失败: %v", err)
+		return fmt.Errorf("解析配置失败: %w", err)
+	}
+	applyLock.Lock()
+	defer applyLock.Unlock()
+	if err := applyConfigLocked(raw, nil, state.CurrentState.SystemDns, profileID); err != nil {
+		return err
+	}
+	activeRuntimeIdentity.commit(profileID, "", 0, contentVersionHash(bytes))
+	state.CurrentState.CurrentProfileName = profileID
+	return nil
+}
+
 // updateSystemDns：显式更新上游 DNS。
 // 语义：记录 SystemDns；仅在值变化且已加载配置时重载当前配置；始终清缓存，
 // 避免 App 每次 updateConfig 后的重复全量 apply（性能审计目标）。
@@ -166,7 +196,7 @@ func updateSystemDns(dnsList string) error {
 	trimmed := strings.TrimSpace(dnsList)
 	if trimmed != state.CurrentState.SystemDns {
 		if lastAppliedRaw != nil {
-			if err := applyConfigLocked(lastAppliedRaw, lastAppliedSelections, trimmed); err != nil {
+			if err := applyConfigLocked(lastAppliedRaw, lastAppliedSelections, trimmed, lastAppliedProfileID); err != nil {
 				return err
 			}
 		}
@@ -184,8 +214,23 @@ var isInit = false
 // initHomeDir：初始化 homeDir
 func initHomeDir(path string) {
 	homeDir = path
+	_ = os.MkdirAll(homeDir, 0o755)
 	_ = os.MkdirAll(filepath.Join(homeDir, "profiles"), 0o755)
 	_ = os.MkdirAll(filepath.Join(homeDir, "geo"), 0o755)
+	providerCache := filepath.Join(homeDir, C.ProviderCacheDirName)
+	if info, err := os.Lstat(providerCache); os.IsNotExist(err) {
+		_ = os.Mkdir(providerCache, 0o755)
+	} else if err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+		// 已存在的真实目录直接复用；符号链接留给写入层 fail-closed 拒绝。
+	}
+	if err := prepareConfigStagingDir(homeDir); err != nil {
+		log.Warnln("初始化配置暂存目录失败: %v", err)
+	}
 	C.SetHomeDir(homeDir)
 	C.SetConfig(filepath.Join(homeDir, "config.yaml"))
+}
+
+func init() {
+	// 暂存信封入口在无平台标签文件中，由这里绑定真实 OHOS 配置应用函数。
+	applyProfileConfigUpdateHook = applyProfileConfigUpdate
 }

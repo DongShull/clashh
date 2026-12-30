@@ -24,24 +24,24 @@ test('render identity changes independently for auto, checks and quota without c
 test('normalized inspector accepts mixed-case HTTPS and rejects HTTP automatic entry',()=>{
  for(const url of ['HTTPS://Example.invalid','hTtPs://Example.invalid'])assert.equal(canAutomaticallyCheck({type:'remote',url}),true);
  for(const url of ['http://example.invalid','https://','not-a-url'])assert.equal(canAutomaticallyCheck({type:'remote',url}),false);
- assert.match(page,/\.enabled\(!this\.automaticChanging && this\.recoveringUid\.length === 0 && canAutomaticallyCheck\(p\)\)/);
+ assert.match(page,/this.editingProfile\(\) !== undefined && canAutomaticallyCheck\(this.editingProfile\(\) as Profile\)/);
 });
 test('two sequential taps from an old card enable then disable using current repository state',async()=>{
  let current={uid:'u',type:'remote',url:'https://example.invalid',autoUpdate:false}; const writes=[];
- const vm={recoveringUid:'',automaticChanging:false,getRepository:()=>({list:async()=>({profiles:[{...current}]}),setAutomatic:async(_,v)=>{writes.push(v);current.autoUpdate=v;}}),refresh:async()=>{},toast:assert.fail};
+ const vm={recoveringUid:'',automaticChanging:false,onExternalImport:()=>{},getRepository:()=>({list:async()=>({profiles:[{...current}]}),setAutomatic:async(_,v)=>{writes.push(v);current.autoUpdate=v;}}),refresh:async()=>{},toast:assert.fail};
  const stale={...current}; await toggle.call(vm,stale);await toggle.call(vm,stale);
  assert.deepEqual(writes,[true,false]);assert.equal(vm.automaticChanging,false);
 });
 test('overlapping taps serialize at UI boundary and HTTP tap does not write',async()=>{
  let done; let writes=0;
- const vm={recoveringUid:'',automaticChanging:false,getRepository:()=>({list:async()=>new Promise(r=>{done=r;}),setAutomatic:async()=>{writes++;}}),refresh:async()=>{},toast:()=>{}};
+ const vm={recoveringUid:'',automaticChanging:false,onExternalImport:()=>{},getRepository:()=>({list:async()=>new Promise(r=>{done=r;}),setAutomatic:async()=>{writes++;}}),refresh:async()=>{},toast:()=>{}};
  const p={uid:'u',type:'remote',url:'https://example.invalid'};
  const first=toggle.call(vm,p);await toggle.call(vm,p);done({profiles:[p]});await first;
  assert.equal(writes,1);await toggle.call(vm,{...p,url:'http://example.invalid'});assert.equal(writes,1);
 });
 test('failed manual update refreshes stored failure state before returning',async()=>{
  const update=method('  async updateProfile(', '  hasRescue(',['inspectSubscriptionUrl','I18n','ProfileType'],[inspectSubscriptionUrl,{t:k=>k},profileType]);
- let refreshed=0;const vm={cleaningUid:'',hasCleanup:()=>false,recoveringUid:'',hasRescue:()=>false,getRepository:()=>({update:async()=>{throw Error('failed-retained');}}),refresh:async()=>{refreshed++;},toast:()=>{}};
+ let refreshed=0;const vm={cleaningUid:'',hasCleanup:()=>false,recoveringUid:'',hasRescue:()=>false,onExternalImport:()=>{},redactSensitiveLog:text=>text,getRepository:()=>({update:async()=>{throw Error('failed-retained');}}),refresh:async()=>{refreshed++;},toast:()=>{}};
  await update.call(vm,{type:'remote',url:'https://example.invalid'});assert.equal(refreshed,1);
 });
 test('late refresh cannot overwrite newer subscription status',async()=>{
@@ -55,13 +55,24 @@ test('late refresh cannot overwrite newer subscription status',async()=>{
 });
 test('automatic success and failure each notify the active page and mixed-case HTTPS is checked',async()=>{
  const map=new Map();const AppStorage={get:k=>map.get(k),setOrCreate:(k,v)=>map.set(k,v)};
- let updates=0;
- const Repository=class {async list(){return {profiles:[{autoUpdate:true,type:'remote',url:'HTTPS://example.invalid'},{autoUpdate:true,type:'remote',url:'https://other.invalid'}]};} async update(){if(++updates===2)throw Error('network');}};
+ let updates=0;const outcomes=[
+  {updateSucceeded:true,updateContentChanged:true,updateWasCurrent:true,updateEventPublished:false},
+  Error('network'),
+  {updateSucceeded:true,updateContentChanged:true,updateWasCurrent:false,updateEventPublished:false},
+  {updateSucceeded:true,updateContentChanged:true,updateWasCurrent:true,updateEventPublished:true},
+  {updateSucceeded:true,updateContentChanged:false,updateWasCurrent:true,updateEventPublished:false}
+ ];
+ const Repository=class {async list(){return {profiles:[{autoUpdate:true,type:'remote',url:'HTTPS://example.invalid'},{autoUpdate:true,type:'remote',url:'https://other.invalid'}]};} async update(){const next=outcomes[updates++];if(next instanceof Error)throw next;return next;}};
  const Scheduler=new Function('ProfileRepository','canAutomaticallyCheck','shouldCheckSubscription','isProfileRestoreInProgress','AppStorage',
  strip(read('service/SubscriptionAutoCheck.ets')).replace(/const subscriptionAutoCheck = new SubscriptionAutoCheck\(\);/,'')+';return SubscriptionAutoCheck;')(
  Repository,canAutomaticallyCheck,()=>true,()=>false,AppStorage);
- const scheduler=new Scheduler();await scheduler.check({},0);
- assert.equal(updates,2);assert.equal(map.get('ClashH.profileChangeEpoch'),2);
+ const scheduler=new Scheduler();
+ await scheduler.check({},0);assert.equal(map.get('ClashH.profileChangeEpoch'),1);
+ await scheduler.check({},0);assert.equal(map.get('ClashH.profileChangeEpoch'),1);
+ await scheduler.check({},0);assert.equal(map.get('ClashH.profileChangeEpoch'),1);
+ await scheduler.check({},0);assert.equal(map.get('ClashH.profileChangeEpoch'),1);
+ await scheduler.check({},0);assert.equal(map.get('ClashH.profileChangeEpoch'),1);
+ assert.equal(updates,10);
  assert.match(page,/@Watch\('onProfileChanged'\)/);
  assert.match(page,/if \(this.pageAlive && this.active && this.appForeground\) void this.refresh\(\)/);
 });
@@ -77,7 +88,7 @@ test('rescue file existence changes card identity independently of status metada
 test('explicit recovery confirms once, does not auto-stop, and refreshes success from disk',async()=>{
  const restore=method('  async restoreProfile(', '  async toggleAutomatic(', ['I18n'],[{t:k=>k}]);
  let confirms=0,calls=0,refreshes=0;const toasts=[];
- const vm={recoveringUid:'',confirm:async()=>{confirms++;return true;},getRepository:()=>({recoverLastGood:async uid=>{assert.equal(uid,'u');calls++;}}),
+ const vm={recoveringUid:'',onExternalImport:()=>{},confirm:async()=>{confirms++;return true;},getRepository:()=>({recoverLastGood:async uid=>{assert.equal(uid,'u');calls++;}}),
   refresh:async()=>{refreshes++;},toast:x=>toasts.push(x)};
  await restore.call(vm,{uid:'u'});
  assert.equal(confirms,1);assert.equal(calls,1);assert.equal(refreshes,1);assert.equal(vm.recoveringUid,'');
@@ -88,7 +99,7 @@ test('explicit recovery confirms once, does not auto-stop, and refreshes success
 test('recovery failure retains visible rescue state and permits retry, cancellation does not recover',async()=>{
  const restore=method('  async restoreProfile(', '  async toggleAutomatic(', ['I18n'],[{t:k=>k}]);
  let calls=0,refreshes=0;const toasts=[];
- const vm={recoveringUid:'',rescueUids:['u'],confirm:async()=>true,getRepository:()=>({recoverLastGood:async()=>{calls++;throw Error('offline');}}),
+ const vm={recoveringUid:'',rescueUids:['u'],onExternalImport:()=>{},confirm:async()=>true,getRepository:()=>({recoverLastGood:async()=>{calls++;throw Error('offline');}}),
   refresh:async()=>{refreshes++;},toast:x=>toasts.push(x)};
  await restore.call(vm,{uid:'u'});await restore.call(vm,{uid:'u'});
  assert.equal(calls,2);assert.equal(refreshes,2);assert.deepEqual(vm.rescueUids,['u']);assert.equal(vm.recoveringUid,'');
@@ -98,7 +109,7 @@ test('recovery failure retains visible rescue state and permits retry, cancellat
 test('overlapping restore taps do not race a second confirmation or recovery',async()=>{
  const restore=method('  async restoreProfile(', '  async toggleAutomatic(', ['I18n'],[{t:k=>k}]);
  let finish,calls=0;
- const vm={recoveringUid:'',confirm:()=>new Promise(r=>finish=r),getRepository:()=>({recoverLastGood:async()=>{calls++;}}),
+ const vm={recoveringUid:'',onExternalImport:()=>{},confirm:()=>new Promise(r=>finish=r),getRepository:()=>({recoverLastGood:async()=>{calls++;}}),
   refresh:async()=>{},toast:()=>{}};
  const first=restore.call(vm,{uid:'u'});await restore.call(vm,{uid:'other'});assert.equal(vm.recoveringUid,'u');
  finish(true);await first;assert.equal(calls,1);assert.equal(vm.recoveringUid,'');
@@ -115,7 +126,7 @@ test('committed cleanup has distinct card identity and never offers rescue',()=>
 test('cleanup action only calls cleanup repository path, refreshes success, failure and cancel',async()=>{
  const cleanup=method('  async cleanupProfile(', '  async restoreProfile(', ['I18n'],[{t:k=>k}]);
  let calls=0,refreshes=0;const toasts=[];
- const vm={cleaningUid:'',recoveringUid:'',confirm:async()=>true,getRepository:()=>({cleanupLastGood:async uid=>{assert.equal(uid,'u');calls++;}}),
+ const vm={cleaningUid:'',recoveringUid:'',onExternalImport:()=>{},confirm:async()=>true,getRepository:()=>({cleanupLastGood:async uid=>{assert.equal(uid,'u');calls++;}}),
  refresh:async()=>{refreshes++;},toast:x=>toasts.push(x)};
  await cleanup.call(vm,{uid:'u'});
  assert.equal(calls,1);assert.equal(refreshes,1);assert.equal(vm.cleaningUid,'');
@@ -131,7 +142,7 @@ test('cleanup action only calls cleanup repository path, refreshes success, fail
 test('pending cleanup success is not reported as a rescue failure',async()=>{
  const update=method('  async updateProfile(', '  hasRescue(',['inspectSubscriptionUrl','I18n','ProfileType'],[inspectSubscriptionUrl,{t:k=>k},profileType]);
  let clean=false;const toasts=[];
- const vm={cleaningUid:'',recoveringUid:'',hasCleanup:()=>clean,hasRescue:()=>false,getRepository:()=>({update:async()=>{clean=true;}}),
+ const vm={cleaningUid:'',recoveringUid:'',hasCleanup:()=>clean,hasRescue:()=>false,onExternalImport:()=>{},redactSensitiveLog:text=>text,getRepository:()=>({update:async()=>{clean=true;}}),
  refresh:async()=>{},toast:x=>toasts.push(x)};
  await update.call(vm,{type:'remote',url:'https://example.invalid'});
  assert.deepEqual(toasts,['subscription_cleanup_pending']);
@@ -149,7 +160,7 @@ test('activation holds one lease across live read, runtime load, commit and roll
  {t:k=>k},async(ctx,uid,force,rescue,token)=>{assert.equal(lease,true);assert.equal(token,7);assert.equal(rescue,false);ops.push('load:'+uid);return {};},
  (previous,attempted)=>previous!==attempted&&previous!=='',
  async()=>{assert.equal(lease,false);ops.push('cards');});
- const vm={currentUid:'stale',getRepository:()=>repo,getUIContext:()=>({getHostContext:()=>({})}),toast:()=>{},showActivationFailure:()=>ops.push('failure'),refresh:async()=>{assert.equal(lease,false);ops.push('refresh');}};
+ const vm={currentUid:'stale',activatingProfile:false,onExternalImport:()=>{},getRepository:()=>repo,getUIContext:()=>({getHostContext:()=>({})}),toast:()=>{},showActivationFailure:()=>ops.push('failure'),refresh:async()=>{assert.equal(lease,false);ops.push('refresh');}};
  await activate.call(vm,'new','ok');
  assert.deepEqual(ops,['lease','list','load:new','commit:new','release','cards','refresh']);
  assert.equal(vm.currentUid,'new');

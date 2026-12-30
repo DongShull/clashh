@@ -162,7 +162,7 @@ function toggleWidget() {
               <li class="build-flow__end">装进手机</li>
             </ol>
             <div class="open-tags">
-              <span>GPL-3.0</span>
+              <span>GPL-3.0-only</span>
               <span>改动可查</span>
             </div>
           </div>

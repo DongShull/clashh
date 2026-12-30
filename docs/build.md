@@ -1,10 +1,10 @@
 # 从源码构建与运行
 
-本指南适用于 main v0.4.0 / 1000015，统一支持手机、平板及 API 26 PC / 2in1。
+本指南适用于 main v0.4.1 / 1000016，统一支持手机、平板及 API 26 PC / 2in1。
 
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
-> [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供手机和平板版 v0.3.1、电脑预览版 v0.2.1 的未签名构建产物。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 如需自行编译，请先查看[内核版本与补丁](../kernel/README.md)。
+> [GitHub Releases](https://github.com/LanceC417/clashh/releases) 提供鸿蒙手机、平板与电脑统一 v0.4.1 的未签名构建产物；历史版本仍可查阅。请先核对对应版本的 `SHA256SUMS.txt`。HAP 需自行签名，不能直接安装。 如需自行编译，请先查看[内核版本与补丁](../kernel/README.md)。
 >
 > 需要命令行构建、复用已配置签名、安装与真机校验时，见[从 0 到真机自动安装](guide/zero-to-device-install.md)。
 
@@ -130,7 +130,7 @@ go version -m /tmp/hap-libflclash.so
 4. 等待依赖同步完成，选择 `entry`，点击 **Run**；
 5. 选择 API 26 PC / 2in1 目标设备。首次同意隐私政策后，在「配置」导入测试配置并设为当前；在「概览」选择 TUN 或本地代理。TUN 需系统 VPN 授权，本地代理需要目标应用主动使用回环端口。
 
-**注意版本冲突**：当前统一 v0.4.0 / 1000015，共用 com.clashh.app，升级须签名一致；不能强行降级。独立测试环境优先，不卸载个人数据。
+**注意版本冲突**：当前统一 v0.4.1 / 1000016，共用 com.clashh.app，升级须签名一致；不能强行降级。独立测试环境优先，不卸载个人数据。
 
 签名材料只保留在本机，不要提交。提交前可运行只读检查：
 

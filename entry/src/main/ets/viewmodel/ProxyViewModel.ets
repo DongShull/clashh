@@ -8,9 +8,9 @@
 
 import { I18n, ClashClient, ConnectionInfo, RpcMethod, ProxyGroup, Proxy, isProxyGroup } from 'proxy_core';
 import { common } from '@kit.AbilityKit';
-import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepository';
+import { ProfileRepository, ProfileStoreData, ProxySelectionIdentity } from '../service/ProfileRepository';
 import { ensureCoreProfile } from '../service/CoreSession';
-import { waitForPreviewReadLease, releaseProfileLease, beginDelayProbeUse, endDelayProbeUse } from '../service/ProfileOperationLease';
+import { beginSelectionCommit, waitForPreviewReadLease, acquireProfileLeaseWait, ownsProfileLease, releaseProfileLease, beginDelayProbeUse, endDelayProbeUse } from '../service/ProfileOperationLease';
 import { saveRuntimeMode } from '../service/RuntimeSettings';
 import { standaloneGlobal } from './MainProxyPlan';
 import { notifyProxyModeChanged } from '../service/ProxyModeEvents';
@@ -18,11 +18,57 @@ import { notifyProxyModeChanged } from '../service/ProxyModeEvents';
 /** /proxies 响应结构 */
 interface ProxiesResponse {
   profileCacheKey?: string;
+  profileId?: string;
+  configVersion?: string;
+  configRevision?: number;
+  runtimeToken?: string;
   ambiguousProxyNames?: string[];
   scopedProxies?: Record<string, Record<string, Proxy>>;
   proxies?: Record<string, Proxy>;
   mode?: string;
   matchTarget?: string;
+}
+
+const BUILTIN_EXIT_NAMES: string[] = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'PASS-RULE', 'COMPATIBLE'];
+const BUILTIN_EXIT_TYPES: string[] = ['Direct', 'Reject', 'RejectDrop', 'Pass', 'PassRule', 'Compatible', 'Dns'];
+
+function isBuiltinPolicyProxy(name: string, proxy: Proxy | undefined): boolean {
+  if (BUILTIN_EXIT_NAMES.indexOf(name) >= 0) return true;
+  if (proxy === undefined || proxy === null || typeof proxy.type !== 'string') return false;
+  return BUILTIN_EXIT_TYPES.indexOf(proxy.type) >= 0;
+}
+
+/**
+ * A runtime proxy snapshot is usable when it contains a real proxy group or a real leaf node,
+ * or the legal minimal standalone GLOBAL containing only DIRECT. A GLOBAL containing only
+ * built-in policy exits (DIRECT/REJECT/PASS/DNS...) is the degenerate fallback and must not
+ * replace a previously valid snapshot. Hidden groups and provider-backed nodes remain real.
+ */
+export function isUsableProxySnapshot(groups: ProxyGroup[], proxies: Record<string, Proxy>): boolean {
+  if (!Array.isArray(groups)) return false;
+  const table: Record<string, Proxy> = proxies !== null && typeof proxies === 'object' ? proxies : {};
+  let hasRealNonGlobalGroup = false;
+  for (const group of groups) {
+    if (!group || typeof group !== 'object' || !Array.isArray(group.all)) continue;
+    if (group.name !== 'GLOBAL' && group.all.length > 0) hasRealNonGlobalGroup = true;
+    for (const member of group.all) {
+      if (typeof member !== 'string' || member.length === 0) continue;
+      if (!isBuiltinPolicyProxy(member, table[member])) return true;
+    }
+  }
+  if (hasRealNonGlobalGroup) return true;
+  // Real leaf proxies (including provider nodes, hidden/inner and special transport types)
+  // can exist even when the kernel had to synthesize only GLOBAL. Groups are not leaves.
+  for (const name of Object.keys(table)) {
+    const proxy = table[name];
+    if (proxy === null || typeof proxy !== 'object' || typeof proxy.type !== 'string') continue;
+    if (isProxyGroup(proxy.type)) continue;
+    if (proxy.type === 'Unknown' || proxy.type === '') continue;
+    if (!isBuiltinPolicyProxy(name, proxy) && !isBuiltinPolicyProxy(proxy.type, proxy)) return true;
+  }
+  const global = groups.find((group: ProxyGroup) => group && group.name === 'GLOBAL');
+  return groups.length === 1 && global !== undefined && Array.isArray(global.all) &&
+    global.all.length === 1 && global.all[0] === 'DIRECT';
 }
 
 /** 延迟测速响应（内核返回 {"name":..,"value":..} 或 {"delay":..}，单位毫秒） */
@@ -38,6 +84,14 @@ interface ChangeProxyResponse {
   status?: string;
   error?: string;
   message?: string;
+}
+
+/** 共享同一批测速的宿主身份和成员索引。 */
+interface ProbeSession {
+  client: ClashClient;
+  identity: ProxySelectionIdentity | null;
+  switchEpoch: number | undefined;
+  members: Map<string, Set<string>>;
 }
 
 /** UpdateProvider 返回值：只有内核明确返回 status="ok" 才算更新成功。 */
@@ -681,6 +735,9 @@ export function parseConnections(raw: string): ConnectionSnapshot {
 // 扩展启动可能等待系统许可；首页不能一直显示加载动画。
 const GROUP_LOADING_DISPLAY_MS = 5000;
 
+// 手机首页、桌面概览和代理页共享内核及模式偏好，只有内核确认成功才推进代次。
+let confirmedModeEpoch: number = 0;
+
 export class ProxyViewModel {
   private client: ClashClient;
   private repository: ProfileRepository | null = null;
@@ -694,6 +751,8 @@ export class ProxyViewModel {
 
   profileCacheKey: string = '';
   matchTarget: string = '';
+  private runtimeToken: string = '';
+  private configRevision: number = -1;
   get profileKey(): string { return this.profileUid; }
   private context: common.Context | null = null;
 
@@ -723,7 +782,7 @@ export class ProxyViewModel {
   testingGroups: Set<string> = new Set();
   private activeGroupMembers: Map<string, Set<string>> = new Map();
   private probeTasks: Map<string, Promise<number>> = new Map();
-  private probeClientPromise: Promise<ClashClient> | null = null;
+  private probeClientPromise: Promise<ProbeSession> | null = null;
   /** 展开的组 */
   expanded: Set<string> = new Set();
   /** 页面加载状态与可展示错误。 */
@@ -732,6 +791,13 @@ export class ProxyViewModel {
   hasProfile: boolean = false;
   waitingForCore: boolean = false;
   private refreshEpoch: number = 0;
+  private groupQuerySeq: number = 0;
+  private publishedGroupSeq: number = 0;
+  /** Per-group user selection order: latest request wins only after the kernel accepts it. */
+  private selectionRequestSeq: Map<string, number> = new Map();
+  private selectionKernelSeq: Map<string, number> = new Map();
+  /** Serialize only ChangeProxy RPCs per group so kernel order matches click order. */
+  private selectionChains: Map<string, Promise<void>> = new Map();
 
   /** 数据变化回调 */
   onChange: (() => void) | null = null;
@@ -741,6 +807,111 @@ export class ProxyViewModel {
 
   constructor() {
     this.client = ClashClient.getInstance();
+  }
+
+  /** Runtime identity of the loaded configuration; legacy kernels without tokens return null. */
+  private runtimeIdentity(): ProxySelectionIdentity | null {
+    if (typeof this.profileUid !== 'string' || this.profileUid.length === 0 ||
+      typeof this.profileCacheKey !== 'string' || this.profileCacheKey.length === 0 ||
+      typeof this.runtimeToken !== 'string' || this.runtimeToken.length === 0 ||
+      typeof this.configRevision !== 'number' || !Number.isFinite(this.configRevision) || this.configRevision < 0) {
+      return null;
+    }
+    return {
+      profileId: this.profileUid,
+      configVersion: this.profileCacheKey,
+      configRevision: this.configRevision,
+      runtimeToken: this.runtimeToken
+    };
+  }
+
+  private sameRuntimeIdentity(left: ProxySelectionIdentity | null, right: ProxySelectionIdentity | null): boolean {
+    if (left === null || right === null) return left === right;
+    return left.profileId === right.profileId && left.configVersion === right.configVersion &&
+      left.configRevision === right.configRevision && left.runtimeToken === right.runtimeToken;
+  }
+
+  private identityStillCurrent(expected: ProxySelectionIdentity | null, epoch: number, uid: string): boolean {
+    if (epoch !== this.refreshEpoch || uid !== this.profileUid) return false;
+    if (expected === null) return this.runtimeIdentity() === null;
+    return this.sameRuntimeIdentity(this.runtimeIdentity(), expected);
+  }
+
+  private switchEpoch(): number | undefined {
+    return this.repository !== null && typeof this.repository.selectionSwitchEpoch === 'function' ?
+      this.repository.selectionSwitchEpoch() : undefined;
+  }
+
+  /** Read the active kernel identity after a mutation; unchanged legacy kernels rely on local fields. */
+  private async confirmRuntimeIdentity(expected: ProxySelectionIdentity | null, epoch: number, uid: string): Promise<boolean> {
+    if (!this.identityStillCurrent(expected, epoch, uid)) return false;
+    if (expected === null) return true;
+    let raw = '';
+    try {
+      raw = await this.client.request(RpcMethod.QueryTunnelState, [], 5000);
+    } catch (_) {
+      return false;
+    }
+    if (!this.identityStillCurrent(expected, epoch, uid)) return false;
+    let state: ProxiesResponse;
+    try {
+      state = JSON.parse(raw) as ProxiesResponse;
+    } catch (_) {
+      return false;
+    }
+    if (state === null || typeof state !== 'object') return false;
+    const profileId = typeof state.profileId === 'string' ? state.profileId : '';
+    const configVersion = typeof state.configVersion === 'string' ? state.configVersion : '';
+    const runtimeToken = typeof state.runtimeToken === 'string' ? state.runtimeToken : '';
+    const hasSignal = profileId.length > 0 || configVersion.length > 0 || runtimeToken.length > 0 ||
+      typeof state.configRevision === 'number';
+    if (!hasSignal || profileId !== expected.profileId || configVersion !== expected.configVersion ||
+      runtimeToken.length === 0 || runtimeToken !== expected.runtimeToken) {
+      return false;
+    }
+    if (typeof state.configRevision === 'number' && state.configRevision >= 0 &&
+      state.configRevision !== expected.configRevision) {
+      return false;
+    }
+    return true;
+  }
+
+  /** A SetOptionState reload keeps profile/content version but rotates runtime token and revision. */
+  private async adoptReloadedRuntimeIdentity(expected: ProxySelectionIdentity, client: ClashClient,
+    switchEpoch: number | undefined): Promise<boolean> {
+    // RPC 已被内核接受。离页只取消展示，不撤销同一正文的提交。持有租约时仍核对宿主身份。
+    let state: ProxiesResponse;
+    try {
+      const raw = await client.request(RpcMethod.QueryTunnelState, ['core-only'], 5000);
+      state = JSON.parse(raw) as ProxiesResponse;
+    } catch (_) {
+      return false;
+    }
+    if (!state || client !== this.client || switchEpoch !== this.switchEpoch() ||
+      !this.sameRuntimeIdentity(expected, this.runtimeIdentity()) ||
+      state.profileId !== expected.profileId || state.configVersion !== expected.configVersion ||
+      typeof state.runtimeToken !== 'string' || !state.runtimeToken ||
+      typeof state.configRevision !== 'number' || !Number.isSafeInteger(state.configRevision) ||
+      state.configRevision < 0) return false;
+    this.runtimeToken = state.runtimeToken;
+    this.configRevision = state.configRevision;
+    return true;
+  }
+
+  private clearProfileSnapshot(clearContextual: boolean): void {
+    this.delays = {};
+    this.delayAt = {};
+    this.cancelDelayTests();
+    this.delayBook.reset();
+    this.groups = [];
+    this.proxies = {};
+    this.ambiguousProxyNames.clear();
+    this.scopedProxies = {};
+    this.expanded.clear();
+    this.profileCacheKey = '';
+    this.runtimeToken = '';
+    this.configRevision = -1;
+    if (clearContextual) this.matchTarget = '';
   }
 
   /** 退出当前页面时作废等候中的列表刷新，不让后台旧请求重新预热已释放的内核。 */
@@ -783,30 +954,89 @@ export class ProxyViewModel {
       this.savedGlobal = current?.proxySelected?.['GLOBAL'] ?? '';
       if (store.current !== this.profileUid) {
         // 配置切换后旧配置的节点/测速结果全部失效，避免显示上一份配置的旧值。
-        this.delays = {};
-        this.delayAt = {};
-        this.cancelDelayTests();
-        this.delayBook.reset();
-        this.groups = [];
-        this.proxies = {};
-        this.ambiguousProxyNames.clear();
-        this.scopedProxies = {};
-        this.expanded.clear();
-        this.profileCacheKey = '';
+        this.clearProfileSnapshot(true);
         this.profileUid = store.current;
         this.notify();
       }
       if (!this.hasProfile) {
         return;
       }
-      const client = await ensureCoreProfile(context, store.current, false, false, lease);
-      // 加载已完成，立即归还操作租约，不把后续只读 RPC 积压给连接/配置写入。
-      releaseProfileLease(lease);
-      lease = 0;
+      // 内容版本来自当前已提交正文；同 UID 订阅正文更新后必须让内核重载，不能只比较 UID。
+      let expectedVersion = '';
+      if (typeof repository.profileContentVersion === 'function') {
+        try {
+          const version = await repository.profileContentVersion(store.current);
+          expectedVersion = typeof version === 'string' ? version : '';
+        } catch (error) {
+          console.warn('[ProxyViewModel] 读取配置内容版本失败: ' + (error as Error).message);
+        }
+      }
       if (epoch !== this.refreshEpoch) {
         return;
       }
-      await this.queryGroups(epoch, client);
+      const previousCacheKey = this.profileCacheKey;
+      const samePriorContent = expectedVersion.length === 0 || previousCacheKey.length === 0 || expectedVersion === previousCacheKey;
+      const expectedRuntimeToken = samePriorContent ? this.runtimeToken : '';
+      const expectedRevision = samePriorContent ? this.configRevision : -1;
+      if (!samePriorContent) {
+        // 正文版本真正变化（同一 UID 的订阅更新）时旧节点/测速必须立即失效；新内容加载失败也不能显示旧节点。
+        this.clearProfileSnapshot(true);
+        this.notify();
+      }
+      const client = await ensureCoreProfile(context, store.current, false, false, lease, expectedVersion);
+      if (epoch !== this.refreshEpoch) {
+        return;
+      }
+      // 租约覆盖加载、代理组查询与结果身份确认；异常/取消由 finally 归还未完成的租约。
+      const knownVersion = expectedVersion.length > 0 ? expectedVersion : this.profileCacheKey;
+      let activeRuntimeToken = expectedRuntimeToken;
+      let activeRevision = expectedRevision;
+      if (RpcMethod.QueryTunnelState !== undefined) {
+        // Read the identity of the configuration actually active in the kernel after ensureCoreProfile.
+        // A same-profile SetOption reload may rotate token/revision; a profile/content switch is rejected.
+        const rawState = await client.request(RpcMethod.QueryTunnelState, [], 5000);
+        if (epoch !== this.refreshEpoch) return;
+        if (typeof ownsProfileLease === 'function' && !ownsProfileLease(lease)) {
+          throw new Error(I18n.t('subscription_operation_busy'));
+        }
+        let state: ProxiesResponse;
+        try {
+          state = JSON.parse(rawState) as ProxiesResponse;
+        } catch (_) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+        if (state === null || typeof state !== 'object' || Array.isArray(state)) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+        const liveUid = typeof state.profileId === 'string' ? state.profileId : '';
+        const liveVersion = typeof state.configVersion === 'string' ? state.configVersion : '';
+        const liveToken = typeof state.runtimeToken === 'string' ? state.runtimeToken : '';
+        const liveRevision = typeof state.configRevision === 'number' && Number.isFinite(state.configRevision) &&
+          state.configRevision >= 0 ? state.configRevision : -1;
+        const hasSignal = liveUid.length > 0 || liveVersion.length > 0 || liveToken.length > 0 ||
+          typeof state.configRevision === 'number';
+        if (hasSignal) {
+          if (liveUid !== store.current || liveUid !== this.profileUid || liveVersion.length === 0 ||
+            (knownVersion.length > 0 && liveVersion !== knownVersion) || liveToken.length === 0 ||
+            liveRevision < 0) {
+            throw new Error('CONFIG_IDENTITY_MISMATCH');
+          }
+          if (epoch !== this.refreshEpoch || this.profileUid !== store.current) {
+            if (epoch !== this.refreshEpoch) return;
+            throw new Error('CONFIG_IDENTITY_MISMATCH');
+          }
+          // Controlled adoption: only the runtime token/revision of the expected profile+content
+          // may rotate (e.g. after a mode reload). Both epoch and lease are still held here.
+          this.runtimeToken = liveToken;
+          this.configRevision = liveRevision;
+          activeRuntimeToken = liveToken;
+          activeRevision = liveRevision;
+        } else if (expectedRuntimeToken.length > 0 || expectedRevision >= 0) {
+          throw new Error('CONFIG_IDENTITY_MISMATCH');
+        }
+      }
+      if (epoch !== this.refreshEpoch) return;
+      await this.queryGroups(epoch, client, store.current, knownVersion, activeRuntimeToken, activeRevision);
       if (epoch === this.refreshEpoch) {
         this.client = client;
       }
@@ -856,36 +1086,76 @@ export class ProxyViewModel {
    * 失败语义：内核拒绝（例如全局模式没有可用出口）时抛错，且不改本地 mode、不保存选择；
    * 切换成功后的列表刷新与持久化是 best-effort，失败只记录告警，不能误报“切换失败”。
    */
-  async setMode(mode: string): Promise<void> {
+  async setMode(mode: string): Promise<boolean> {
+    // Capture the caller's intent before waiting for the exclusive lease. A refresh or
+    // profile switch during the wait may rotate the kernel identity; the queued mode
+    // request must never be re-bound to that newer configuration.
     const client = this.client;
-    this.cancelDelayTests();
-    await client.request(RpcMethod.SetOptionState, [JSON.stringify({ mode })], 35000);
-    // 内核已切换。作废切换前发出的列表查询，避免旧响应晚到覆盖新的 GLOBAL.now。
-    const epoch = ++this.refreshEpoch;
-    this.mode = mode;
-    this.loading = false;
-    this.waitingForCore = false;
-    this.error = '';
-    this.notify();
-    try {
-      // 不能只改模式标签：立即读取内核实际的 GLOBAL 选择并更新代理组。
-      await this.queryGroups(epoch, client);
-    } catch (error) {
-      console.warn('[ProxyViewModel] 模式切换后刷新代理组失败: ' + (error as Error).message);
+    const expectedIdentity = this.runtimeIdentity();
+    const identityEpoch = this.refreshEpoch;
+    const identityUid = this.profileUid;
+    const switchEpoch = this.switchEpoch();
+    // 模式重载会轮换内核运行身份。等待并持有独占配置租约，确保节点选择
+    // 的最终身份确认与保存期间不会插入模式切换；选择提交期间到达的模式切换
+    // 在此等待，提交完成后仍须匹配调用时的身份和切换代次。
+    const invokedModeEpoch = confirmedModeEpoch;
+    let modeLease = 0;
+    if (typeof acquireProfileLeaseWait === 'function') {
+      modeLease = await acquireProfileLeaseWait(30000, true);
+      if (modeLease === 0) throw new Error(I18n.t('rpc_request_timeout'));
     }
-    // 先公布已确认的新模式和刷新后的真实 GLOBAL.now，再写偏好；落盘慢或失败不能拖住出口显示刷新。
-    notifyProxyModeChanged();
+    let modeEpoch: number = 0;
+    let epoch = identityEpoch;
+    const context = this.context;
     try {
-      // 持久化，避免重启后回到配置文件里的模式。
-      if (this.context) {
-        await saveRuntimeMode(this.context, mode);
-      } else {
-        console.warn('[ProxyViewModel] context 未就绪，模式切换未持久化，重启后将回到旧模式');
+      if (expectedIdentity === null || invokedModeEpoch !== confirmedModeEpoch ||
+        switchEpoch !== this.switchEpoch() || client !== this.client ||
+        !this.identityStillCurrent(expectedIdentity, identityEpoch, identityUid)) {
+        // Never authorize a mode write without the full current profile/content/runtime identity.
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
       }
-    } catch (error) {
-      console.warn('[ProxyViewModel] 模式持久化失败（内核已切换）: ' + (error as Error).message);
+      this.cancelDelayTests();
+      await client.request(RpcMethod.SetOptionState,
+        [JSON.stringify({ mode }), false, JSON.stringify(expectedIdentity)], 35000);
+      // Mode changes may reload the same profile with a new runtime token/revision; it may never switch profile/content.
+      if (!(await this.adoptReloadedRuntimeIdentity(expectedIdentity, client, switchEpoch))) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      modeEpoch = ++confirmedModeEpoch;
+      this.mode = mode;
+      if (identityEpoch === this.refreshEpoch) {
+        epoch = ++this.refreshEpoch;
+        this.loading = false;
+        this.waitingForCore = false;
+        this.error = '';
+        this.notify();
+      }
+      // 连接、桌面设置及其回滚都从同一租约进入，必须先提交偏好再放行下一次读取。
+      try {
+        if (context) {
+          await saveRuntimeMode(context, mode);
+        } else {
+          console.warn('[ProxyViewModel] context 未就绪，模式切换未持久化，重启后将回到旧模式');
+        }
+      } catch (error) {
+        console.warn('[ProxyViewModel] 模式持久化失败（内核已切换）: ' + (error as Error).message);
+      }
+    } finally {
+      if (modeLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(modeLease);
     }
+    // 列表读回不阻塞后续操作。已经离页时只通知其他页面，不再请求列表。
+    if (epoch === this.refreshEpoch) {
+      try {
+        await this.queryGroups(epoch, client);
+      } catch (error) {
+        console.warn('[ProxyViewModel] 模式切换后刷新代理组失败: ' + (error as Error).message);
+      }
+    }
+    if (modeEpoch !== confirmedModeEpoch) return false;
+    notifyProxyModeChanged();
+    if (epoch !== this.refreshEpoch) return false;
     this.notify();
+    return true;
   }
 
   /**
@@ -893,37 +1163,112 @@ export class ProxyViewModel {
    * 失败语义：内核/VpnAbility 明确失败时抛错，且不写本地 selection（页面仍显示旧节点）；
    * 当前出口切换成功后的持久化与刷新失败只记录告警。预选 GLOBAL 则必须落盘才能供全局重载使用。
    */
-  async selectProxy(groupName: string, proxyName: string): Promise<void> {
+  async selectProxy(groupName: string, proxyName: string): Promise<boolean> {
     const uid = this.profileUid;
     const repository = this.repository;
-    const raw = await this.client.request(RpcMethod.ChangeProxy, [groupName, proxyName]);
-    // 成功时内核返回空串（VpnAbility 转成 {"status":"ok"}）；其他结构按失败处理。
-    parseChangeProxyResult(raw);
-    if (uid !== this.profileUid) return;
-    // 先落地本地选择：后续刷新失败也不能退回旧节点。
-    this.applySelectionLocally(groupName, proxyName);
-    this.notify();
-    if (repository && uid.length > 0) {
-      try {
-        await repository.setProxySelection(uid, groupName, proxyName);
-        if (uid !== this.profileUid) return;
-        if (groupName === 'GLOBAL') this.savedGlobal = proxyName;
-      } catch (error) {
-        if (uid !== this.profileUid) return;
+    const client = this.client;
+    const expectedIdentity = this.runtimeIdentity();
+    const epoch = this.refreshEpoch;
+    const switchEpoch = this.switchEpoch();
+    const modeEpoch = confirmedModeEpoch;
+    const ownerIsCurrent = (): boolean => client === this.client && modeEpoch === confirmedModeEpoch &&
+      switchEpoch === this.switchEpoch() && this.identityStillCurrent(expectedIdentity, epoch, uid);
+    const requestSeq = (this.selectionRequestSeq.get(groupName) ?? 0) + 1;
+    this.selectionRequestSeq.set(groupName, requestSeq);
+    const selectionIsLatest = (): boolean => this.selectionKernelSeq.get(groupName) === requestSeq;
+    const selectionStillCurrent = (): boolean => selectionIsLatest() && ownerIsCurrent();
+    const params: (string | number | boolean)[] = expectedIdentity === null ?
+      [groupName, proxyName] : [groupName, proxyName, JSON.stringify(expectedIdentity)];
+    const finishCommit = beginSelectionCommit();
+    try {
+      const raw = await this.requestSelectionChange(client, groupName, params, ownerIsCurrent);
+      if (raw === null || !ownerIsCurrent()) return false;
+      // 成功时内核返回空串（VpnAbility 转成 {"status":"ok"}）；其他结构按失败处理。
+      parseChangeProxyResult(raw);
+      // 每次读组都会替换整张表。新选择生效前采集的快照不能回写任何组。
+      this.publishedGroupSeq = ++this.groupQuerySeq;
+      this.selectionKernelSeq.set(groupName, requestSeq);
+      if (expectedIdentity !== null && !(await this.confirmRuntimeIdentity(expectedIdentity, epoch, uid))) {
+        return false;
+      }
+      if (!selectionStillCurrent()) return false;
+      let persistenceError: Error | null = null;
+      if (repository && uid.length > 0) {
+        // Validate again before writing the persisted index; an epoch/profile/runtime change
+        // before or during persistence must never apply a local selection or touch the index.
+        if (expectedIdentity !== null && !(await this.confirmRuntimeIdentity(expectedIdentity, epoch, uid))) {
+          return false;
+        }
+        if (!selectionStillCurrent()) return false;
+        const kernelGuard = expectedIdentity === null ? null :
+          async (expected: ProxySelectionIdentity): Promise<boolean> => {
+            if (!selectionStillCurrent()) return false;
+            return this.confirmRuntimeIdentity(expected, epoch, uid);
+          };
+        try {
+          await repository.setProxySelection(uid, groupName, proxyName, expectedIdentity, kernelGuard, switchEpoch);
+        } catch (error) {
+          persistenceError = error as Error;
+        }
+        if (persistenceError !== null &&
+          (persistenceError as Error).message.indexOf('CONFIG_IDENTITY_MISMATCH') >= 0) {
+          // Ownership/version changed before or during the repository write: never advance local display.
+          return false;
+        }
+        if (!selectionStillCurrent()) return false;
+        if (expectedIdentity !== null && !(await this.confirmRuntimeIdentity(expectedIdentity, epoch, uid))) {
+          return false;
+        }
+        if (!selectionStillCurrent()) return false;
+        if (persistenceError === null && groupName === 'GLOBAL') this.savedGlobal = proxyName;
+      }
+      if (!selectionStillCurrent()) return false;
+      // The kernel change and its identity are confirmed: show it locally even if persistence failed.
+      this.applySelectionLocally(groupName, proxyName);
+      this.notify();
+      if (persistenceError !== null) {
         // The next mode reload reads the saved selection, not GLOBAL.now.
         if (groupName === 'GLOBAL' && this.mode !== 'global' && standaloneGlobal(this.groups, this.proxies)) {
           this.savedGlobal = '';
           throw new Error(I18n.t('global_choice_save_failed'));
         }
-        console.warn('[ProxyViewModel] 节点选择持久化失败（内核已切换）: ' + (error as Error).message);
+        console.warn('[ProxyViewModel] 节点选择持久化失败（内核已切换）: ' + persistenceError.message);
       }
+    } finally {
+      finishCommit();
     }
     try {
-      await this.queryGroups();
+      await this.queryGroups(this.refreshEpoch, client, uid, this.profileCacheKey, this.runtimeToken,
+        this.configRevision, selectionStillCurrent);
     } catch (error) {
       console.warn('[ProxyViewModel] 切换后刷新代理组失败: ' + (error as Error).message);
     }
+    if (!selectionStillCurrent()) return false;
     this.notify();
+    return true;
+  }
+
+  /** Queue ChangeProxy per group without blocking other groups; rejections never break the queue. */
+  private async requestSelectionChange(client: ClashClient, groupName: string,
+    params: (string | number | boolean)[], ownerIsCurrent: () => boolean): Promise<string | null> {
+    const previous = this.selectionChains.get(groupName);
+    // When this group is idle, issue the RPC in the caller's current turn so a
+    // single selection keeps its immediate kernel request semantics; only a
+    // later selection for the same group waits behind the still-active tail.
+    const send = async (): Promise<string | null> => {
+      if (!ownerIsCurrent()) return null;
+      return client.request(RpcMethod.ChangeProxy, params);
+    };
+    const run = previous === undefined ? send() : previous.then(send);
+    const tail: Promise<void> = run.then((): void => {}, (): void => {});
+    this.selectionChains.set(groupName, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.selectionChains.get(groupName) === tail) {
+        this.selectionChains.delete(groupName);
+      }
+    }
   }
 
   /**
@@ -938,8 +1283,35 @@ export class ProxyViewModel {
       throw new Error('缺少供应商名称');
     }
     const client = this.client;
-    const raw = await client.request(RpcMethod.UpdateProvider, [providerName], PROVIDER_UPDATE_TIMEOUT_MS);
+    const hasIdentity = typeof this.profileUid === 'string' && this.profileUid.length > 0 &&
+      typeof this.profileCacheKey === 'string' && this.profileCacheKey.length > 0 &&
+      typeof this.runtimeToken === 'string' && this.runtimeToken.length > 0 &&
+      typeof this.configRevision === 'number' && Number.isFinite(this.configRevision) && this.configRevision >= 0;
+    const expectedIdentity: ProxySelectionIdentity | null = hasIdentity ? {
+      profileId: this.profileUid,
+      configVersion: this.profileCacheKey,
+      configRevision: this.configRevision,
+      runtimeToken: this.runtimeToken
+    } : null;
+    const identityEpoch = this.refreshEpoch;
+    const identityUid = this.profileUid;
+    const providerParams: (string | number | boolean)[] = expectedIdentity === null ?
+      [providerName] : [providerName, JSON.stringify(expectedIdentity)];
+    const legacyStillCurrent = (): boolean =>
+      identityEpoch === this.refreshEpoch && identityUid === this.profileUid &&
+      !(typeof this.profileUid === 'string' && this.profileUid.length > 0 &&
+        typeof this.profileCacheKey === 'string' && this.profileCacheKey.length > 0 &&
+        typeof this.runtimeToken === 'string' && this.runtimeToken.length > 0 &&
+        typeof this.configRevision === 'number' && Number.isFinite(this.configRevision) && this.configRevision >= 0);
+    const raw = await client.request(RpcMethod.UpdateProvider, providerParams, PROVIDER_UPDATE_TIMEOUT_MS);
     parseUpdateProviderResult(raw);
+    if (expectedIdentity !== null) {
+      if (!(await this.confirmRuntimeIdentity(expectedIdentity, identityEpoch, identityUid))) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+    } else if (!legacyStillCurrent()) {
+      throw new Error('CONFIG_IDENTITY_MISMATCH');
+    }
     // 内核已确认更新。作废更新前发出的列表查询，避免旧节点/旧延迟晚到覆盖新资源。
     const epoch = ++this.refreshEpoch;
     this.loading = false;
@@ -992,22 +1364,55 @@ export class ProxyViewModel {
     this.delayAt[key] = now;
   }
 
-  private async probeOne(name: string, token: number, client: ClashClient, groupName: string = ''): Promise<number> {
+  private hasProbeMember(session: ProbeSession, name: string, group: string): boolean {
+    if (!group || session.identity === null) return true;
+    let members = session.members.get(group);
+    if (!members) {
+      // 大组只构建一次成员集合，避免逐节点重复全表查找。
+      members = new Set<string>(this.proxies[group]?.all ?? []);
+      session.members.set(group, members);
+    }
+    return members.has(name) && this.proxyForGroup(name, group) !== undefined;
+  }
+
+  private async probeOne(name: string, token: number, session: ProbeSession, groupName: string = ''): Promise<number> {
+    const client = session.client;
+    const expected = session.identity;
+    const current = (): boolean => this.client === client && this.switchEpoch() === session.switchEpoch &&
+      this.sameRuntimeIdentity(expected, this.runtimeIdentity());
     const key = this.storageKeyFor(name, groupName);
     // Wait for a slot before starting the RPC deadline. Queued nodes cannot falsely time out.
     await delayProbeSlots.acquire();
     let delay: number = DELAY_PROBE_ERROR;
     try {
       if (!this.delayBook.isPending(key, token)) return -1;
-      if (this.client === client) {
+      // 等待并发槽期间可能发生同 UID 重新加载。发送前以宿主实际身份为准。
+      if (expected !== null) {
+        const rawState = await client.request(RpcMethod.QueryTunnelState, ['core-only'], 5000);
+        if (!this.delayBook.isPending(key, token)) return -1;
+        if (!this.sameRuntimeIdentity(expected, JSON.parse(rawState) as ProxySelectionIdentity)) {
+          this.cancelDelayTests();
+          return -1;
+        }
+      }
+      if (!current() || this.storageKeyFor(name, groupName) !== key) {
+        this.cancelDelayTests();
+        return -1;
+      }
+      // 缺失或无法消歧的成员只影响自身，不能中断整批其他合法任务。
+      if (this.hasProbeMember(session, name, groupName)) {
         const params: (string | number | boolean)[] = groupName.length > 0 ? [name, groupName] : [name];
         const raw = await client.request(RpcMethod.HealthCheck, params, singleDelayProbeTimeoutMs());
-        delay = this.client === client ? readProbeDelay(raw) : DELAY_PROBE_ERROR;
+        delay = readProbeDelay(raw);
       }
     } catch (error) {
       console.warn('[ProxyViewModel] 单节点测速 RPC 失败: ' + (error as Error).message);
     } finally {
       delayProbeSlots.release();
+    }
+    if (!current() && this.delayBook.isPending(key, token)) {
+      this.cancelDelayTests();
+      return -1;
     }
     if (this.delayBook.finish(key, token, delay)) {
       this.recordDelayResult(name, groupName, delay, Date.now());
@@ -1020,23 +1425,44 @@ export class ProxyViewModel {
 
   // A cached list can survive the offline preview process. Every explicit
   // measurement must acquire a live core on demand, without starting TUN.
-  private async prepareProbeClient(run: number): Promise<ClashClient> {
-    if (!this.context) return this.client;
+  private async prepareProbeClient(run: number): Promise<ProbeSession> {
+    const identity = this.runtimeIdentity();
+    const switchEpoch = this.switchEpoch();
+    const members = new Map<string, Set<string>>();
+    if (!this.context) return { client: this.client, identity, switchEpoch, members };
     const context = this.context as common.UIAbilityContext;
     const uid = this.profileUid;
-    const token = await waitForPreviewReadLease((): boolean => run === this.delayGroupRun);
+    const version = this.profileCacheKey;
+    const current = (): boolean => run === this.delayGroupRun && uid === this.profileUid &&
+      version === this.profileCacheKey && switchEpoch === this.switchEpoch() &&
+      this.sameRuntimeIdentity(identity, this.runtimeIdentity());
+    const token = await waitForPreviewReadLease(current);
     if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
     try {
-      const store = await new ProfileRepository(context).list();
-      if (run !== this.delayGroupRun || uid.length === 0 || store.current !== uid) {
-        throw new Error(I18n.t('subscription_operation_busy'));
+      const repository = new ProfileRepository(context);
+      const store = await repository.list();
+      if (!current() || !uid || store.current !== uid || !version ||
+        await repository.profileContentVersion(uid) !== version || !current()) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
       }
-      const client = await ensureCoreProfile(context, uid, false, false, token);
-      if (run !== this.delayGroupRun || uid !== this.profileUid) {
-        throw new Error(I18n.t('subscription_operation_busy'));
+      let loaded = false;
+      const client = await ensureCoreProfile(context, uid, false, false, token, version, (): void => { loaded = true; });
+      if (!current()) throw new Error('CONFIG_IDENTITY_MISMATCH');
+      // 只有本次持有租约时主动恢复的同正文预览，才能采用新 token。重新读取其成员映射。
+      if (loaded) {
+        await this.queryGroups(this.refreshEpoch, client, uid, version, '', -1, current);
+        if (run !== this.delayGroupRun || uid !== this.profileUid || version !== this.profileCacheKey ||
+          switchEpoch !== this.switchEpoch()) throw new Error('CONFIG_IDENTITY_MISMATCH');
       }
+      const live = this.runtimeIdentity();
+      if (identity !== null && live === null) throw new Error('CONFIG_IDENTITY_MISMATCH');
       this.client = client;
-      return client;
+      return { client, identity: live, switchEpoch, members };
+    } catch (error) {
+      if (run === this.delayGroupRun && (error as Error).message === 'CONFIG_IDENTITY_MISMATCH') {
+        this.cancelDelayTests();
+      }
+      throw error as Error;
     } finally {
       releaseProfileLease(token);
     }
@@ -1051,18 +1477,18 @@ export class ProxyViewModel {
     if (this.probeClientPromise === null) {
       this.probeClientPromise = this.prepareProbeClient(run);
     }
-    const preparation = this.probeClientPromise as Promise<ClashClient>;
+    const preparation = this.probeClientPromise as Promise<ProbeSession>;
     const task = this.executeQueuedProbe(name, groupName, key, token, run, preparation);
     this.probeTasks.set(key, task);
     return task;
   }
 
   private async executeQueuedProbe(name: string, groupName: string, key: string, token: number,
-    run: number, preparation: Promise<ClashClient>): Promise<number> {
+    run: number, preparation: Promise<ProbeSession>): Promise<number> {
     try {
-      const client = await preparation;
+      const session = await preparation;
       if (run !== this.delayGroupRun || !this.delayBook.isPending(key, token)) return -1;
-      return await this.probeOne(name, token, client, groupName);
+      return await this.probeOne(name, token, session, groupName);
     } catch (_) {
       if (this.delayBook.finish(key, token, DELAY_PROBE_ERROR)) {
         this.recordDelayResult(name, groupName, DELAY_PROBE_ERROR, Date.now());
@@ -1277,21 +1703,89 @@ export class ProxyViewModel {
     this.onChange?.();
   }
 
-  private async queryGroups(epoch: number = this.refreshEpoch, client: ClashClient = this.client): Promise<void> {
+  private async queryGroups(epoch: number = this.refreshEpoch, client: ClashClient = this.client,
+    expectedUid: string = this.profileUid, expectedVersion: string = this.profileCacheKey,
+    expectedRuntimeToken: string = this.runtimeToken, expectedRevision: number = this.configRevision,
+    isStillCurrent?: () => boolean): Promise<void> {
+    const seq = ++this.groupQuerySeq;
+    const modeEpoch = confirmedModeEpoch;
     const raw = await client.request(RpcMethod.QueryProxyGroup);
-    if (epoch !== this.refreshEpoch) {
+    if (epoch !== this.refreshEpoch || seq < this.publishedGroupSeq || modeEpoch !== confirmedModeEpoch ||
+      (isStillCurrent !== undefined && !isStillCurrent())) {
       return;
     }
     const data = JSON.parse(raw) as ProxiesResponse;
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(I18n.t('proxy_group_snapshot_invalid'));
+    }
     // ClashBox 的 NAPI 直接返回代理映射；mihomo HTTP API 则包在 proxies 字段中。
     // 同时兼容两种结构，避免配置已经加载却被界面误判为空。
     const proxyMap = data.proxies ?? data as Record<string, Proxy>;
-    const nextProfileKey = data.profileCacheKey ?? '';
-    if (this.profileCacheKey.length > 0 && nextProfileKey.length > 0 && this.profileCacheKey !== nextProfileKey) {
-      this.delays = {};
-      this.delayAt = {};
-      this.cancelDelayTests();
-      this.delayBook.reset();
+    if (typeof proxyMap !== 'object' || proxyMap === null || Array.isArray(proxyMap)) {
+      throw new Error(I18n.t('proxy_group_snapshot_invalid'));
+    }
+    const nextProfileKey = typeof data.profileCacheKey === 'string' ? data.profileCacheKey : '';
+    const responseProfileId = typeof data.profileId === 'string' ? data.profileId : '';
+    const responseConfigVersion = typeof data.configVersion === 'string' ? data.configVersion : '';
+    const responseRuntimeToken = typeof data.runtimeToken === 'string' ? data.runtimeToken : '';
+    const responseRevision = typeof data.configRevision === 'number' && Number.isFinite(data.configRevision) ?
+      data.configRevision : -1;
+    // New kernels always return the full identity. Older kernels return no token; they may
+    // still expose locally tracked profileId/configVersion and are verified by those fields.
+    if (responseRuntimeToken.length > 0) {
+      if (responseProfileId.length === 0 || responseConfigVersion.length === 0) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (expectedUid.length > 0 && responseProfileId !== expectedUid) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (expectedVersion.length > 0 && responseConfigVersion !== expectedVersion) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (nextProfileKey.length > 0 && nextProfileKey !== responseConfigVersion) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (expectedRuntimeToken.length > 0 && responseRuntimeToken !== expectedRuntimeToken) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (expectedRevision >= 0 && responseRevision >= 0 && responseRevision !== expectedRevision) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+    } else {
+      if (responseProfileId.length > 0 && expectedUid.length > 0 && responseProfileId !== expectedUid) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (responseConfigVersion.length > 0 && expectedVersion.length > 0 &&
+        responseConfigVersion !== expectedVersion) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+      if (expectedRuntimeToken.length > 0) {
+        throw new Error('CONFIG_IDENTITY_MISMATCH');
+      }
+    }
+    const nextGroups = Object.values(proxyMap).filter((proxy: Proxy) => proxy !== null &&
+      typeof proxy === 'object' && isProxyGroup(proxy.type) && Array.isArray((proxy as ProxyGroup).all))
+      .map((proxy: Proxy) => proxy as ProxyGroup);
+    const nextIdentityKey = nextProfileKey.length > 0 ? nextProfileKey : responseConfigVersion;
+    const previousKey = this.profileCacheKey;
+    const configChanged = (previousKey.length > 0 && nextIdentityKey.length > 0 && nextIdentityKey !== previousKey) ||
+      (expectedVersion.length > 0 && nextIdentityKey.length > 0 && nextIdentityKey !== expectedVersion) ||
+      (expectedUid.length > 0 && this.profileUid.length > 0 && expectedUid !== this.profileUid);
+    const hasPriorSnapshot = this.groups.length > 0 || Object.keys(this.proxies).length > 0;
+    // A real profile/content switch invalidates every old node and delay before accepting the new snapshot.
+    if (configChanged) {
+      this.clearProfileSnapshot(true);
+    }
+    const usable = isUsableProxySnapshot(nextGroups, proxyMap as Record<string, Proxy>);
+    if (!usable) {
+      // An empty first response is the legacy initial state; every non-empty degenerate or
+      // same-profile degraded response must keep the previous valid snapshot untouched.
+      // Strong runtime identity means a new kernel answered; an empty snapshot from it is never a valid initial state.
+      const firstEmptyLoad = !hasPriorSnapshot && !configChanged && nextGroups.length === 0 &&
+        responseRuntimeToken.length === 0 && expectedRuntimeToken.length === 0;
+      if (!firstEmptyLoad) {
+        throw new Error(I18n.t('proxy_group_snapshot_invalid'));
+      }
     }
     const nextAmbiguous = new Set<string>(data.ambiguousProxyNames ?? []);
     // A provider refresh may change which names need scoping. Never write a
@@ -1303,14 +1797,23 @@ export class ProxyViewModel {
       this.cancelDelayTests();
       this.delayBook.reset();
     }
+    this.publishedGroupSeq = seq;
     this.ambiguousProxyNames = nextAmbiguous;
     this.scopedProxies = data.scopedProxies ?? {};
     this.proxies = proxyMap;
-    this.profileCacheKey = nextProfileKey;
+    this.profileCacheKey = nextProfileKey.length > 0 ? nextProfileKey : responseConfigVersion;
     this.matchTarget = data.matchTarget ?? '';
     this.mode = data.mode ?? this.mode;
-    this.groups = Object.values(proxyMap)
-      .filter((proxy: Proxy) => isProxyGroup(proxy.type))
-      .map((proxy: Proxy) => proxy as ProxyGroup);
+    this.groups = nextGroups;
+    if (responseRuntimeToken.length > 0) {
+      if (responseProfileId.length > 0) this.profileUid = responseProfileId;
+      this.runtimeToken = responseRuntimeToken;
+      this.configRevision = responseRevision >= 0 ? responseRevision : expectedRevision;
+    } else {
+      // Legacy kernel: never keep a stale strong token/revision after a downgrade.
+      this.runtimeToken = '';
+      this.configRevision = responseRevision >= 0 ? responseRevision : -1;
+      if (responseProfileId.length > 0 && this.profileUid.length === 0) this.profileUid = responseProfileId;
+    }
   }
 }

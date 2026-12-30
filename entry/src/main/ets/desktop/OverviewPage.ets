@@ -201,7 +201,7 @@ export struct OverviewPage {
         this.chooseGlobal = true;
         return;
       }
-      await this.modeVM.setMode(target);
+      if (!(await this.modeVM.setMode(target)) || !this.pageAlive) return;
       await desktopCore.refreshOnce();
     } catch (e) {
       this.modeError = L(this.lang, '切换失败：', 'Switch failed: ') + displayError(e, this.lang);

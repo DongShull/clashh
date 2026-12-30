@@ -24,7 +24,8 @@ source "$KERNEL_DIR/upstream.sh"
 
 if [ -e "$CORE_DIR" ] || [ -L "$CORE_DIR" ]; then
   if [[ -f "$CORE_DIR/go.mod" ]] &&
-     grep -q "DefaultRequestNotify" "$CORE_DIR/tunnel/statistic/request_notify.go"; then
+     grep -q "DefaultRequestNotify" "$CORE_DIR/tunnel/statistic/request_notify.go" &&
+     grep -q "ProviderCachePath" "$CORE_DIR/constant/provider_cache.go" 2>/dev/null; then
     echo "==> core 已就绪，跳过"
     exit 0
   fi
@@ -35,7 +36,8 @@ fi
 if [ "${1:-clone}" = "local" ]; then
   echo "==> 软链接到仓库根的 mihomo/（请确认已包含 kernel/patches 的补丁）"
   if [[ ! -f "$ROOT_DIR/mihomo/go.mod" ]] ||
-     ! grep -q "DefaultRequestNotify" "$ROOT_DIR/mihomo/tunnel/statistic/request_notify.go"; then
+     ! grep -q "DefaultRequestNotify" "$ROOT_DIR/mihomo/tunnel/statistic/request_notify.go" ||
+     ! grep -q "ProviderCachePath" "$ROOT_DIR/mihomo/constant/provider_cache.go" 2>/dev/null; then
     echo "错误：本地 mihomo 不完整或缺少 RequestNotify 补丁。" >&2
     exit 1
   fi
@@ -73,6 +75,10 @@ done
 
 if ! grep -q "DefaultRequestNotify" "$STAGING_DIR/tunnel/statistic/request_notify.go"; then
   echo "错误：补丁未生效，缺少 RequestNotify" >&2
+  exit 1
+fi
+if ! grep -q "ProviderCachePath" "$STAGING_DIR/constant/provider_cache.go" 2>/dev/null; then
+  echo "错误：补丁未生效，缺少 ProviderCachePath" >&2
   exit 1
 fi
 

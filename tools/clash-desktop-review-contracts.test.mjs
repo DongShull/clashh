@@ -12,24 +12,34 @@ function persisted(settings){const {mtu,...rest}=settings;return {...rest,deskto
 
 function coreHarness({rejectRead=false, rejectFirst=false, failRollback=false}={}) {
   const map = persisted(old);
-  let writes=0, calls=0;
+  let writes=0, setOptionCalls=0, queryCalls=0;
+  const identity = { profileId:'profile-a', configVersion:'v1', configRevision:0, runtimeToken:'runtime-0' };
   const preferences = { async getPreferences() {
     if (rejectRead && writes === 0) throw Error('read failure');
     return { async get(k,d){return map[k]??d}, async put(k,v){writes++;map[k]=v}, async flush(){} };
   }};
   const requests=[];
-  const client={ getState:()=> 'connected', async request(method,params){
-    requests.push([method,params]); calls++;
-    if (rejectFirst && calls === 1 || failRollback && calls === 2) throw Error('reload failure');
+  const client={ getState:()=> 'connected', async request(method,params,timeout){
+    requests.push([method,params,timeout]);
+    if (method === 1) {
+      queryCalls++;
+      return JSON.stringify({ ...identity, running:true, localRunning:false });
+    }
+    if (method === 25) {
+      setOptionCalls++;
+      if (rejectFirst && setOptionCalls === 1 || failRollback && setOptionCalls === 2) throw Error('reload failure');
+      identity.runtimeToken='runtime-'+setOptionCalls;
+      identity.configRevision=setOptionCalls;
+    }
     return '{"status":"ok"}';
   }};
   const C = new Function('ClashClient','ClashClientState','RpcMethod','preferences','errorText',
     plain(ets('desktop/DesktopCoreService.ets')) + ';return DesktopCoreService;')({getInstance:()=>client},
-      {Connected:'connected'}, {SetOptionState:25}, preferences, e=>e.message);
+      {Connected:'connected'}, {QueryTunnelState:1,SetOptionState:25}, preferences, e=>e.message);
   const c=new C();
   c.context={}; c.snapshot.phase='connected'; c.snapshot.kind='tun';
   c.refreshOnce=async()=>{c.patch({phase:'connected'})};
-  return { c, map, requests, writes:()=>writes };
+  return { c, map, requests, identity, writes:()=>writes, queryCalls:()=>queryCalls, setOptionCalls:()=>setOptionCalls };
 }
 test('native chain order is actual leaf then selector(s), including direct and unknown',()=>{
   const code=read('proxy_core/src/main/ets/models/Common.ets');
@@ -43,15 +53,25 @@ test('desktop settings successful application saves and confirms once',async()=>
   const h=coreHarness();
   await h.c.applyDesktopSettings(next,true);
   assert.deepEqual(h.map,persisted(next));
-  assert.equal(h.requests.length,1);
+  assert.deepEqual(h.requests.map(([method])=>method),[1,25]);
+  assert.deepEqual(h.requests[0][1],[]);
+  assert.equal(h.requests[0][2],5000);
+  assert.deepEqual(h.requests[1][1],[JSON.stringify(next),false,JSON.stringify({profileId:'profile-a',configVersion:'v1',configRevision:0,runtimeToken:'runtime-0'})]);
+  assert.equal(h.requests[1][2],30000);
   assert.equal(h.c.snapshot.phase,'connected');
 });
 test('desktop settings reload failure restores both old preferences and old core request',async()=>{
   const h=coreHarness({rejectFirst:true});
   await assert.rejects(h.c.applyDesktopSettings(next,true),/DESKTOP_SETTINGS_RESTORED/);
   assert.deepEqual(h.map,persisted(old));
-  assert.equal(h.requests.length,2);
-  assert.deepEqual(JSON.parse(h.requests[1][1][0]),old);
+  assert.deepEqual(h.requests.map(([method])=>method),[1,25,1,25]);
+  assert.equal(h.queryCalls(),2);
+  assert.equal(h.setOptionCalls(),2);
+  assert.deepEqual(JSON.parse(h.requests[3][1][0]),old);
+  assert.deepEqual(h.requests[1][1],[JSON.stringify(next),false,JSON.stringify({profileId:'profile-a',configVersion:'v1',configRevision:0,runtimeToken:'runtime-0'})]);
+  assert.deepEqual(h.requests[3][1],[JSON.stringify(old),false,JSON.stringify({profileId:'profile-a',configVersion:'v1',configRevision:0,runtimeToken:'runtime-0'})]);
+  for (const index of [0,2]) { assert.deepEqual(h.requests[index][1],[]); assert.equal(h.requests[index][2],5000); }
+  for (const index of [1,3]) { assert.equal(h.requests[index][2],30000); }
   assert.equal(h.c.snapshot.phase,'connected');
 });
 test('desktop settings cannot mutate when original preferences could not be read',async()=>{
@@ -65,6 +85,19 @@ test('desktop settings cannot mutate when original preferences could not be read
 test('desktop settings rollback failure is explicit rather than a connected success',async()=>{
   const h=coreHarness({rejectFirst:true,failRollback:true});
   await assert.rejects(h.c.applyDesktopSettings(next,true),/DESKTOP_SETTINGS_ROLLBACK_FAILED/);
+  assert.equal(h.c.snapshot.phase,'error');
+  assert.deepEqual(h.map,persisted(old));
+  assert.deepEqual(h.requests.map(([method])=>method),[1,25,1,25]);
+});
+test('desktop settings rollback re-reads identity rotated by a successful reload before confirming it failed',async()=>{
+  const h=coreHarness({failRollback:true});
+  let refreshes=0;
+  h.c.refreshOnce=async()=>{refreshes++;h.c.patch({phase:refreshes===1?'disconnected':'connected'})};
+  await assert.rejects(h.c.applyDesktopSettings(next,true),/DESKTOP_SETTINGS_ROLLBACK_FAILED/);
+  assert.deepEqual(h.requests.map(([method])=>method),[1,25,1,25]);
+  assert.deepEqual(JSON.parse(h.requests[1][1][2]),{profileId:'profile-a',configVersion:'v1',configRevision:0,runtimeToken:'runtime-0'});
+  assert.deepEqual(JSON.parse(h.requests[3][1][0]),old);
+  assert.deepEqual(JSON.parse(h.requests[3][1][2]),{profileId:'profile-a',configVersion:'v1',configRevision:1,runtimeToken:'runtime-1'});
   assert.equal(h.c.snapshot.phase,'error');
   assert.deepEqual(h.map,persisted(old));
 });

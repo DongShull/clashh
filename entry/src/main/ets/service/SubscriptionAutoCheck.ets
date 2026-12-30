@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { VpnSessionStore } from './VpnSessionStore';
 import { isOwnVpnActive } from './VpnNetworkStatus';
 import { ProfileRepository } from './ProfileRepository';
+import { ProfileUpdateOutcome } from './ProfileRepository';
 import { canAutomaticallyCheck } from './SubscriptionPresentation';
 import { shouldCheckSubscription } from './SubscriptionPolicy';
 import { isProfileRestoreInProgress } from './BackupRestoreGate';
@@ -41,12 +42,16 @@ class SubscriptionAutoCheck {
         if (epoch !== this.epoch || isProfileRestoreInProgress()) break;
         if (item.autoUpdate !== true || !canAutomaticallyCheck(item) ||
           !shouldCheckSubscription(item.lastCheckAt, Date.now())) continue;
-        try { await repository.update(item, false, true); } catch (_) { /* 仓库记录真实失败，静默检查不弹通知。 */ }
-        finally {
-          // 即使更新失败也发布新水位；活动配置页从仓库重读真实结果。
-          const revision = AppStorage.get<number>('ClashH.profileChangeEpoch') ?? 0;
-          AppStorage.setOrCreate<number>('ClashH.profileChangeEpoch', revision + 1);
-        }
+        try {
+          const updated = await repository.update(item, false, true) as ProfileUpdateOutcome | undefined;
+          // 仓库成功提交当前配置且正文实际变化时发布事件；旧测试替身/失败/非当前/未变化均不发布。
+          // 真实 ProfileRepository 已在成功路径发布并回传 updateEventPublished=true，此处只兜底未发布的返回者。
+          if (updated && updated.updateSucceeded === true && updated.updateContentChanged === true &&
+            updated.updateWasCurrent === true && updated.updateEventPublished !== true && typeof AppStorage !== 'undefined') {
+            const revision = AppStorage.get<number>('ClashH.profileChangeEpoch') ?? 0;
+            AppStorage.setOrCreate<number>('ClashH.profileChangeEpoch', revision + 1);
+          }
+        } catch (_) { /* 仓库记录真实失败，静默检查不弹通知。 */ }
       }
     } catch (_) { /* 无法读库时不伪造检查结果。 */ }
     finally { this.running = false; }

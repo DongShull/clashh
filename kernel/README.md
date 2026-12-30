@@ -31,10 +31,22 @@
 | 上游仓库 | <https://github.com/MetaCubeX/mihomo> |
 | 分支 | `Alpha` |
 | 提交 | `f295ba6da4928af24f6f4c15f732e728b045db0a` |
-| 补丁 | `patches/0001-request-notify.patch` |
+| 关于页版本 | mihomo v1.19.30+8 (Alpha) |
+| 补丁 | `patches/0001-request-notify.patch`、`patches/0002-provider-cache-isolation.patch` |
+
+应用内版本标识是对应上游稳定版的可读说明：锁定提交相对 [v1.19.30](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.30) [领先 8 个提交、落后 0 个](https://github.com/MetaCubeX/mihomo/compare/v1.19.30...f295ba6da4928af24f6f4c15f732e728b045db0a)，不是未修改的正式版；本项目额外应用下列补丁。升级时须同步核对版本基线、领先提交数及锁定提交。
 
 补丁内容：在 `tunnel/statistic` 增加 `RequestNotify` 回调，供没有 HTTP Controller 的原生客户端
 记录“请求记录”页面数据（9 行，2 个文件）。
+
+`0002-provider-cache-isolation.patch`：新增 `constant/provider_cache.go` 独立 provider 缓存路径与
+清理原语；HTTP 代理/规则 provider 忽略订阅声明的 `path`，由内核按配置命名空间、供应商类型、
+供应商名称与 URL hash 生成 `provider-cache/<kind>/<namespace-hash>/<name-hash>/<url-hash>.yaml`
+（URL 改变即换新缓存，不自动删除旧文件）；file provider 保留合法 homeDir 根/子目录普通文件，
+但拒绝 `profiles/**`、`provider-cache/**`、`geo/**`、`.cache/**`、`config.yaml`、`cache.db` 等业务路径、
+父目录穿越、绝对路径与符号链接逃逸；HTTP 缓存读写与发布带符号链接防护和更新守卫，旧配置的
+刷新不会写入新配置状态；`config.ParseWithOptions`/`ParseRawConfigWithOptions` 支持独立解析
+namespace 与验证模式（跳过全局运行态与 Geo 初始化/下载、不打开 fake-ip `cache.db`）。
 
 ## 初始化源码
 
@@ -44,7 +56,9 @@ cd proxy_core/src/flclash
 ```
 
 `./init_core.sh` 需要访问 GitHub（`git fetch` 锁定提交，失败时回退到 `Alpha` 分支再 checkout）。
-成功后会在 `core/tunnel/statistic/request_notify.go` 中检查 `DefaultRequestNotify` 是否存在。
+`kernel/patches/*.patch` 会按文件名顺序全部应用（0001 后再 0002）；成功后检查
+`core/tunnel/statistic/request_notify.go` 的 `DefaultRequestNotify` 与
+`core/constant/provider_cache.go` 的 `ProviderCachePath` 是否存在。
 
 `./init_core.sh local` 不联网，改为把 `core/` 链接到仓库根的 `mihomo/`，用于本地开发调试；
 需要自行保证该源码已包含补丁。
@@ -94,7 +108,8 @@ NAPI 方法名（如 `startListener`、`stopListener`、`setFdMap`、`startTun`�
 
 1. 在本地 mihomo 仓库把补丁 rebase 到新版本；
 2. 修改 `upstream.sh` 中的 `MIHOMO_COMMIT`；
-3. 重新导出补丁：`git format-patch -1 <新提交> --stdout > kernel/patches/0001-request-notify.patch`；
+3. 重新导出补丁（保留 0001：`git format-patch -1 <新提交> --stdout > kernel/patches/0001-request-notify.patch`）；
+   将 `0002-provider-cache-isolation.patch` rebase 到新版本并重新导出为 `kernel/patches/` 下的后续编号补丁；
 4. 初始化、完整构建一次，并在真机验证请求记录、VPN/TUN 等受影响功能。
 
 ## 发布源码包

@@ -1,4 +1,4 @@
-import { PrivacyPolicyLink } from '../components/PrivacyPolicyView';
+import { APP_LICENSE_ID, BUNDLED_CORE_LABEL } from '../common/ProjectIdentity';
 // AboutPage：关于
 import { immersiveRootTitle, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
@@ -55,16 +55,12 @@ export struct AboutPage {
               this.ProjectInfo()
               this.InfoItem($r('app.string.about_version'), this.appVersion || I18n.t('common_unknown'))
               this.InfoItem($r('app.string.about_stack'), 'ArkTS · ArkUI · NAPI')
-              this.InfoItem($r('app.string.about_license'), 'GPL-3.0')
+              this.InfoItem($r('app.string.about_kernel'), BUNDLED_CORE_LABEL)
+              this.InfoItem($r('app.string.about_license'), APP_LICENSE_ID)
               this.InfoItem($r('app.string.about_author'), 'LanceC417')
               Divider().color($r('sys.color.font_tertiary')).opacity(0.15)
                 .margin({ left: 14, right: 14 })
-              PrivacyPolicyLink()
-              Divider().color($r('sys.color.font_tertiary')).opacity(0.15).margin({ left: 14, right: 14 })
               this.ProjectLink($r('app.string.experience_source'), CLASHH_SOURCE)
-              this.ProjectLink($r('app.string.experience_provenance'), CLASHH_SOURCE + '/blob/main/docs/notes/kernel-provenance.md')
-              this.ProjectLink($r('app.string.experience_license'), CLASHH_SOURCE + '/blob/main/NOTICE.md')
-              this.ProjectLink($r('app.string.experience_changelog'), CLASHH_SOURCE + '/tree/main/docs/release-notes')
             }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(16).clip(true)
           }.padding({ left: 12, right: 12, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 12,
             bottom: this.scrollInsets.bottom + 24 })
@@ -100,7 +96,7 @@ export struct AboutPage {
     Row({ space: 12 }) {
       Text($r('app.string.about_project')).fontSize(15).fontColor($r('sys.color.font_primary')).layoutWeight(1)
       Text() {
-        Span('ClashH').fontColor($r('sys.color.font_primary')).fontWeight(FontWeight.Medium)
+        Span('ClashBorbo').fontColor($r('sys.color.font_primary')).fontWeight(FontWeight.Medium)
         Span(' · mihomo').fontColor($r('sys.color.font_secondary'))
       }.fontSize(13).textAlign(TextAlign.End).constraintSize({ maxWidth: '68%' })
     }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })

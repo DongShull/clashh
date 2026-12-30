@@ -23,7 +23,7 @@ function fixture(response,status=200,networkError){
   events.get('headersReceive')?.({'subscription-userinfo':'upload=0;download=0;total=1024;expire=2000000000'});
   const bytes=new TextEncoder().encode(response);events.get('dataReceive')?.(bytes.buffer);return status;
  }})};
- const {ProfileRepository}=run('service/ProfileRepository.ets',['ProfileRepository'],{I18n,util,http,ProfileOperationQueue,parseSubscriptionQuota,...input,...parser,ProfileType:{Remote:'remote'},sanitizeLogPayload:()=> 'safe network failure'});
+ const {ProfileRepository}=run('service/ProfileRepository.ets',['ProfileRepository'],{I18n,util,http,ProfileOperationQueue,parseSubscriptionQuota,...input,...parser,ProfileType:{Remote:'remote'},sanitizeLogPayload:()=> 'safe network failure',validateConfigInCore:async()=>({valid:true,errorKind:'',message:'',transient:false})});
  const repo=new ProfileRepository({filesDir:'/fixture'});repo.newUid=()=> 'fixture';repo.saveNewProfile=async(p,yaml)=>{saved={p,yaml};};
  return {repo,saved:()=>saved};
 }
@@ -53,9 +53,10 @@ test('unsupported node within Standard list refuses partial config and keeps det
 test('HTTP status failures do not guess the QR is not a VPN node and do not persist',async()=>{
  const f=fixture('',404);await assert.rejects(f.repo.importFromUrlInternal('https://fixture.invalid/sub/synthetic'),/profile_repo_download_failed/);assert.equal(f.saved(),undefined);
 });
-test('automatic-check help is visible and local/node profiles explain missing control',()=>{
+test('automatic-check status is visible and local/node profiles explain missing control',()=>{
  const page=read('pages/ConfigurationPage.ets');
- assert.match(page,/Text\(\$r\('app.string.subscription_auto_visible_hint'\)\)/);
+ assert.doesNotMatch(page,/profileSwipeAction\(profile, 'automatic'\)/);
+ assert.match(page,/enabled !== \(current.autoUpdate === true\)\) void this.toggleAutomatic\(current\)/);
  assert.match(page,/Text\(\$r\('app.string.subscription_auto_local_hint'\)\)/);
 });
 
@@ -63,7 +64,7 @@ test('successful deletion notifies homepage only after persistence, failure does
  const page=read('pages/ConfigurationPage.ets');const body=page.slice(page.indexOf('  async deleteProfile('),page.indexOf('  openProfile(')).trim().replace('async deleteProfile(', 'async function deleteProfile(');
  const remove=new Function('I18n', 'return '+stripTypeScriptTypes(body))(I18n);
  for(const fail of [false,true]){
-  const events=[];const vm={recoveringUid:'',hasRescue:()=>false,currentUid:'other',profileChangeEpoch:4,confirm:async()=>true,
+  const events=[];const vm={recoveringUid:'',hasRescue:()=>false,currentUid:'other',profileChangeEpoch:4,onExternalImport:()=>{},confirm:async()=>true,
    getRepository:()=>({delete:async()=>{events.push('persist');if(fail)throw Error('disk');}}),refresh:async()=>events.push('refresh'),toast:()=>{}};
   await remove.call(vm,{uid:'synthetic',name:'Fixture'});
   assert.equal(vm.profileChangeEpoch,fail?4:5);assert.deepEqual(events,fail?['persist']:['persist','refresh']);

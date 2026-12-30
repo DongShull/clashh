@@ -108,9 +108,9 @@ test('inbound policy strips subscription listeners yet explicitly permits only l
   }
   sanitize(raw, 80);
   assert.equal(raw['mixed-port'], 7890, 'invalid port falls back to the safe default');
-  const hub = read('../../../../proxy_core/src/flclash/hub.go');
-  assert.match(hub, /raw\.LanAllowedIPs = \[\]netip\.Prefix\{netip\.MustParsePrefix\("127\.0\.0\.1\/32"\), netip\.MustParsePrefix\("::1\/128"\)\}/);
-  assert.doesNotMatch(hub, /raw\.LanAllowedIPs = nil/);
+  const runtimeUpdate = read('../../../../proxy_core/src/flclash/config_update.go');
+  assert.match(runtimeUpdate, /raw\.LanAllowedIPs = \[\]netip\.Prefix\{netip\.MustParsePrefix\("127\.0\.0\.1\/32"\), netip\.MustParsePrefix\("::1\/128"\)\}/);
+  assert.doesNotMatch(runtimeUpdate, /raw\.LanAllowedIPs = nil/);
 });
 
 test('RPC extensions are additive and rebuilt native bridge drains logs without JS callbacks', () => {
@@ -125,7 +125,15 @@ test('RPC extensions are additive and rebuilt native bridge drains logs without 
   assert.match(host, /const startLog: \(\) => void = Native\.startLog/);
   assert.match(host, /const drainLogs: \(maxItems\?: number, maxBytes\?: number\) => string = Native\.drainLogs/);
   assert.match(host, /drainLogs\(64, 131072\)/);
-  assert.match(read('entryability/ClashVpnAbility.ets'), /case RpcMethod\.UpdateProvider:[\s\S]*?await updateExternalProvider\(providerName\)/);
+  const providerUpdate = host.slice(host.indexOf('case RpcMethod.UpdateProvider: {'), host.indexOf('case RpcMethod.ChangeProxy: {'));
+  assert.match(providerUpdate, /typeof updateExternalProvider !== 'function' \|\| typeof updateExternalProviderWithIdentity !== 'function'[\s\S]*?updateExternalProvider unavailable/);
+  assert.match(providerUpdate, /this\.verifyMutationIdentity\(\s*this\.parseMutationIdentity\(request\.params\[1\] as Object \| undefined\)\)/);
+  assert.match(providerUpdate, /const identityJson = this\.mutationIdentityJson\(expectedIdentity\)/);
+  assert.match(providerUpdate, /identityJson\.length > 0[\s\S]*?await \(updateExternalProviderWithIdentity as \(name: string, identity\?: string\) => Promise<string>\)\(providerName, identityJson\)/);
+  assert.match(providerUpdate, /this\.assertRuntimeIdentityUnchanged\(expectedIdentity\)/);
+  assert.match(providerUpdate, /if \(updateResult\.length > 0\) \{\s*throw new Error\(updateResult\);\s*\}/);
+  assert.ok(providerUpdate.indexOf('this.verifyMutationIdentity(') < providerUpdate.indexOf('updateExternalProviderWithIdentity as'));
+  assert.ok(providerUpdate.indexOf('updateExternalProviderWithIdentity as') < providerUpdate.indexOf('this.assertRuntimeIdentityUnchanged(expectedIdentity)'));
   assert.match(read('desktop/DesktopLocalHost.ets'), /new ClashVpnServiceImpl\(context\)/);
   const nativeTypes = read('../../../../proxy_core/src/main/cpp/types/libflclash/Index.d.ts');
   assert.match(nativeTypes, /export const startLog: \(\) => void/);
@@ -140,13 +148,43 @@ test('desktop core uses real repository and RPC confirmation for local connectio
   const core = read('desktop/DesktopCoreService.ets');
   const local = core.slice(core.indexOf('async connectLocal()'), core.indexOf('async connectTun()'));
   assert.match(local, /new ProfileRepository\(ctx\)\.list\(\)/);
-  assert.match(local, /ensureCoreProfile\(ctx, store\.current, true\)/);
+  assert.match(local, /ensureCoreProfile\(ctx, store\.current, true, false, connectLease\)/);
+  const connectLeaseAt = local.indexOf('connectLease = await acquireProfileLeaseWait(30000)');
+  assert.ok(connectLeaseAt >= 0 && connectLeaseAt < local.indexOf('new ProfileRepository(ctx).list()'), 'connectLocal waits for the profile lease before reading repository state');
+  assert.ok(local.indexOf('ensureCoreProfile(ctx, store.current, true, false, connectLease)') > connectLeaseAt);
+  assert.ok(local.indexOf('this.readCoreRuntimeIdentity(store.current)') > connectLeaseAt && local.indexOf('RpcMethod.SetOptionState') > connectLeaseAt);
+  assert.ok(local.indexOf('RpcMethod.SetOptionState') < local.indexOf('RpcMethod.StartLocalProxy'));
+  assert.ok(local.lastIndexOf('releaseProfileLease(connectLease)') > local.indexOf('RpcMethod.StartLocalProxy'));
+  assert.match(local, /\} finally \{\s*if \(connectLease !== 0 && typeof releaseProfileLease === 'function'\) releaseProfileLease\(connectLease\);\s*\}/);
   assert.match(local, /RpcMethod\.SetOptionState/);
   assert.match(local, /RpcMethod\.StartLocalProxy/);
   assert.match(local, /reply\.running !== true \|\| reply\.mixedPort === undefined \|\| reply\.mixedPort <= 0/);
   assert.match(local, /reply\.profileId !== store\.current/);
   assert.match(local, /RpcMethod\.StopLocalProxy/);
   assert.doesNotMatch(local, /VpnControlService\.start|startVpnExtensionAbility/);
+  const settings = core.slice(core.indexOf('async applyDesktopSettings('), core.indexOf('async connectLocal()'));
+  const settingsLeaseAt = settings.indexOf('settingsLease = await acquireProfileLeaseWait(30000)');
+  const reloadAt = settings.indexOf('if (needsReload) {');
+  assert.ok(settingsLeaseAt >= 0 && settingsLeaseAt < settings.indexOf('previous = await readDesktopNetworkSettings(ctx)'));
+  assert.ok(settingsLeaseAt < settings.indexOf('await saveDesktopNetworkSettings(ctx, settings)') && settingsLeaseAt < reloadAt);
+  assert.ok(settings.indexOf('await this.readCoreRuntimeIdentity()', settingsLeaseAt) > settingsLeaseAt);
+  assert.ok(settings.indexOf('RpcMethod.SetOptionState', settingsLeaseAt) > settingsLeaseAt);
+  assert.ok(settings.indexOf('await this.refreshOnce()', settingsLeaseAt) > settingsLeaseAt);
+  assert.match(settings, /catch \(e\) \{[\s\S]*?if \(coreAttempted\) \{[\s\S]*?await this\.readCoreRuntimeIdentity\(\);[\s\S]*?RpcMethod\.SetOptionState[\s\S]*?await this\.refreshOnce\(\);[\s\S]*?\} finally \{[\s\S]*?if \(settingsLease !== 0 && typeof releaseProfileLease === 'function'\) releaseProfileLease\(settingsLease\);\s*\}/, 'DesktopCoreService keeps the lease across apply, confirmation and rollback');
+  const mobileSettings = read('pages/SettingsPage.ets');
+  const toggle = mobileSettings.slice(mobileSettings.indexOf('async toggleDomesticDirect()'), mobileSettings.indexOf('private async applyCoreSettings()'));
+  const apply = mobileSettings.slice(mobileSettings.indexOf('private async applyCoreSettings()'), mobileSettings.indexOf('private toast('));
+  for (const [name, body] of [['toggleDomesticDirect', toggle], ['applyCoreSettings', apply]]) {
+    const leaseAt = body.indexOf('settingsLease = await acquireProfileLeaseWait(30000)');
+    const queryAt = body.indexOf('RpcMethod.QueryTunnelState');
+    const setAt = body.indexOf('RpcMethod.SetOptionState');
+    const releaseAt = body.lastIndexOf('releaseProfileLease(settingsLease)');
+    assert.ok(leaseAt >= 0, name + ': waits for the exclusive profile lease');
+    assert.ok(queryAt > leaseAt && setAt > queryAt, name + ': QTS identity read and SetOptionState both happen under the lease');
+    assert.ok(releaseAt > setAt, name + ': lease is released after SetOptionState');
+    assert.match(body, /\} finally \{\s*if \(settingsLease !== 0 && typeof releaseProfileLease === 'function'\) releaseProfileLease\(settingsLease\);\s*\}/, name + ': finally releases the lease');
+    assert.ok(body.indexOf('JSON.stringify({ profileId, configVersion, configRevision, runtimeToken })') > leaseAt);
+  }
   assert.match(core, /private async releaseForExit\(\)/);
   const state = read('desktop/DesktopTrafficLedger.ets');
   assert.match(state, /TRAFFIC_UNKNOWN_EGRESS/);
@@ -322,7 +360,7 @@ test('desktop help uses native hover tips with click fallback and no permanent t
   assert.match(help,/focusable\(true\)/);
   assert.match(help,/accessibilityDescription\(this\.message\)/);
   const traffic=read('desktop/TrafficPage.ets');
-  assert.match(traffic,/DesktopHelpTip\(\{ message: L\(this.lang, '仅统计本机 ClashH/);
+  assert.match(traffic,/DesktopHelpTip\(\{ message: L\(this.lang, '仅统计本机 ClashBorbo/);
   assert.doesNotMatch(traffic,/Text\(L\(this.lang, '口径说明'/);
   assert.match(traffic,/if \(this.hourlyRolledNotice\(\)\) \{/);
   assert.match(traffic,/this\.confirmClearSelectedRange\(\)/);

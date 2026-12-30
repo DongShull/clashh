@@ -1,17 +1,17 @@
 export const REPO_URL = 'https://github.com/LanceC417/clashh';
 const desktopBranch = 'main';
 const desktopDocs = REPO_URL + '/blob/' + desktopBranch + '/docs/guide/';
-const previewVersion = 'v0.2.1';
+const unifiedVersion = 'v0.4.1';
 export const DESKTOP = {
-  version: previewVersion,
-  build: '1000013',
-  release: REPO_URL + '/releases/tag/' + previewVersion,
+  version: unifiedVersion,
+  build: '1000016',
+  release: REPO_URL + '/releases/tag/' + unifiedVersion,
   source: REPO_URL + '/tree/' + desktopBranch,
   install: desktopDocs + 'zero-to-device-install.md',
   guide: desktopDocs + 'user-guide.md#真机验收清单',
   feedback: REPO_URL + '/issues/new?template=desktop-feedback.yml',
 };
-export const MOBILE_RELEASE = REPO_URL + '/releases/tag/v0.3.1';
+export const MOBILE_RELEASE = REPO_URL + '/releases/tag/' + unifiedVersion;
 export const DOCS = {
   guide: `${REPO_URL}/blob/main/docs/guide/user-guide.md`,
   build: `${REPO_URL}/blob/main/docs/build.md`,

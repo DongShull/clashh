@@ -1,3 +1,5 @@
+import { APP_LICENSE_ID, BUNDLED_CORE_LABEL } from '../common/ProjectIdentity';
+import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { DesktopHelpTip } from './DesktopHelpTip';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { PrivacyPolicyView } from '../components/PrivacyPolicyView';
@@ -429,7 +431,7 @@ export struct SettingsPage {
     } else if (key === 'backup_auth_failed') {
       message = L(this.lang, '密码不正确，或加密备份已损坏、被截断或修改。本次输入的密码已清除，可重新输入原密码重试；若确认密码无误仍失败，则文件无法解密，请改用未损坏的备份。', 'The password is incorrect, or the encrypted backup was damaged, truncated or modified. The password from this attempt was cleared, so you can re-enter the original password to retry. If it still fails with the correct password, the file cannot be decrypted; use an intact backup.');
     } else if (key === 'backup_invalid') {
-      message = L(this.lang, '不是有效的 ClashH 加密备份，或文件为空、已损坏、内容校验失败；还原未被应用。', 'This is not a valid ClashH encrypted backup, or the file is empty, damaged or failed content validation; restore was not applied.');
+      message = L(this.lang, '不是有效的 ClashBorbo 加密备份，或文件为空、已损坏、内容校验失败；还原未被应用。', 'This is not a valid ClashBorbo encrypted backup, or the file is empty, damaged or failed content validation; restore was not applied.');
     } else if (key === 'backup_unsupported') {
       message = L(this.lang, '此备份版本暂不受支持。', 'This backup version is not supported.');
     } else if (key === 'backup_too_large') {
@@ -495,7 +497,7 @@ export struct SettingsPage {
       encrypted = payload;
       const options = new picker.DocumentSaveOptions();
       options.newFileNames = ['ClashH-backup.chbk'];
-      options.fileSuffixChoices = ['ClashH|.chbk'];
+      options.fileSuffixChoices = ['ClashBorbo|.chbk'];
       const result: string[] = await new picker.DocumentViewPicker(this.context).save(options);
       if (result.length === 0) {
         this.exportNoticeTone = 'info';
@@ -1272,16 +1274,14 @@ export struct SettingsPage {
       Text(L(this.lang, '当前 TUN 仅确认 IPv4；IPv6 与局域网共享未开放，避免绕过分流或暴露本机代理端口。', 'TUN currently supports confirmed IPv4 only. IPv6 and LAN sharing remain disabled to avoid bypassing routing or exposing the local listener.')).fontSize(this.fs(12)).fontColor(this.p().muted)
       this.cardDivider()
       Row({ space: 16 }) {
-        Column({ space: 3 }) {
-          Text(L(this.lang, '切换节点后自动检测 IP', 'Check IP after switching nodes'))
-            .fontSize(this.fs(14)).fontWeight(FontWeight.Medium).fontColor(this.p().text)
-          Text(L(this.lang, '默认关闭。开启后仅在概览前台、连接中且路由变化稳定时请求 ipwho.is；此偏好即时生效，失败不自动改用备用服务。', 'Off by default. When enabled, only a visible, connected Overview with a stable route change requests ipwho.is. This preference applies immediately; no automatic fallback.'))
-            .fontSize(this.fs(12)).fontColor(this.p().muted).lineHeight(this.fs(18))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Text(L(this.lang, '切换节点后自动检测 IP', 'Check IP after switching nodes'))
+          .fontSize(this.fs(14)).fontWeight(FontWeight.Medium).fontColor(this.p().text).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.autoCheckExitIp })
           .selectedColor(this.p().accent).switchPointColor(this.p().surface)
           .onChange((enabled: boolean): void => { this.autoCheckExitIp = enabled; })
       }.width('100%').alignItems(VerticalAlign.Center)
+      this.cardDivider()
+      AppReleaseNotice({ controls: true, desktop: true, lang: this.lang, dark: this.dark, fontScale: this.fontScale })
     }
     .width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -1605,7 +1605,7 @@ export struct SettingsPage {
   }
 
   private managementTitle(): string {
-    if (this.section === 'about') return L(this.lang, '关于 ClashH', 'About ClashH');
+    if (this.section === 'about') return L(this.lang, '关于 ClashBorbo', 'About ClashBorbo');
     if (this.section === 'privacy') return L(this.lang, '隐私政策', 'Privacy policy');
     if (this.section === 'network') return L(this.lang, '网络与内核', 'Network & core');
     if (this.section === 'platform') return L(this.lang, '电脑端增强', 'Desktop enhancements');
@@ -1654,17 +1654,16 @@ export struct SettingsPage {
       Row({ space: 12 }) {
         Image($r('app.media.clashh_logo')).width(54).height(54).objectFit(ImageFit.Contain)
         Column({ space: 4 }) {
-          Text('ClashH').fontSize(this.fs(20)).fontWeight(FontWeight.Bold).fontColor(this.p().text)
+          Text('ClashBorbo').fontSize(this.fs(20)).fontWeight(FontWeight.Bold).fontColor(this.p().text)
           Text(this.appVersion || L(this.lang, '未知版本', 'Unknown version')).fontSize(this.fs(13)).fontColor(this.p().secondary)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.width('100%')
       Text(L(this.lang, '基于 mihomo 的独立开源网络代理客户端，不提供代理服务器或订阅服务。', 'An independent open-source proxy client based on mihomo. It does not provide proxy servers or subscriptions.'))
         .fontSize(this.fs(13)).fontColor(this.p().secondary).width('100%')
-      this.summaryLine(L(this.lang, '开源许可证', 'License'), 'GPL-3.0')
+      this.summaryLine(L(this.lang, '内核', 'Core'), BUNDLED_CORE_LABEL)
+      this.summaryLine(L(this.lang, '开源协议', 'Open-source license'), APP_LICENSE_ID)
       this.summaryLine(L(this.lang, '开发者', 'Developer'), 'LanceC417')
-      this.aboutLink(L(this.lang, '源代码', 'Source code'), 'https://github.com/LanceC417/clashh')
-      this.aboutLink(L(this.lang, '开源许可与声明', 'Open-source notices'), 'https://github.com/LanceC417/clashh/blob/main/NOTICE.md')
-      this.aboutLink(L(this.lang, '版本记录', 'Release notes'), 'https://github.com/LanceC417/clashh/tree/main/docs/release-notes')
+      this.aboutLink(L(this.lang, 'GitHub 仓库', 'GitHub repository'), 'https://github.com/LanceC417/clashh')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -1712,6 +1711,9 @@ export struct SettingsPage {
           Text(this.appVersion).fontColor(this.p().muted).fontSize(this.fs(12))
           Blank()
           this.shortAction(L(this.lang, '关于', 'About'), (): void => { this.switchSection('about'); })
+          this.shortAction(L(this.lang, '更新记录', 'Release notes'), (): void => {
+            void this.openPublicLink('https://github.com/LanceC417/clashh/tree/main/docs/release-notes');
+          })
           this.shortAction(L(this.lang, '隐私政策', 'Privacy policy'), (): void => { this.switchSection('privacy'); })
         }.width('100%').alignItems(VerticalAlign.Center)
       }.width('100%').padding({ left: this.compact ? 18 : 26, right: this.compact ? 18 : 26, top: 20, bottom: 28 })

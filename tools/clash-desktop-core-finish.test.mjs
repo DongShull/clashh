@@ -257,3 +257,14 @@ test('idle connections clear rows and failures only retain same-session rows wit
   await c.refreshOnce();
   assert.deepEqual(c.state().activeConnections,[]);
 });
+
+test('selected desktop exit honors scoped leaves and cannot descend through unrelated namesakes', () => {
+  const {api} = coreHarness();
+  const map = {GLOBAL:{now:'Inner'}, Inner:{now:'Target'}, Target:{now:'Other'}, Other:{}};
+  const payload = {ambiguousProxyNames:['Target'], scopedProxies:{Inner:{Target:{type:'Socks5'}}}};
+  assert.equal(api.selectedRouteOf('global','',map,payload),'Target');
+  delete payload.scopedProxies.Inner;
+  assert.equal(api.selectedRouteOf('global','',map,payload),'');
+  map.Inner.type = 'LoadBalance';
+  assert.equal(api.selectedRouteOf('global','',map),'');
+});

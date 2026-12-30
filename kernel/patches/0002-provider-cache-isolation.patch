@@ -1,0 +1,2030 @@
+diff --git a/adapter/provider/parser.go b/adapter/provider/parser.go
+index 5d0179356a97506bb1fe253de94d425491847e9e..605f27cc0a318242424bb3304f3b82926d2ecf8d 100644
+--- a/adapter/provider/parser.go
++++ b/adapter/provider/parser.go
+@@ -78,20 +78,19 @@ func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel) (P
+ 	var vehicle P.Vehicle
+ 	switch schema.Type {
+ 	case "file":
+-		path := C.Path.Resolve(schema.Path)
+-		if !C.Path.IsSafePath(path) {
+-			return nil, C.Path.ErrNotSafePath(path)
++		if !C.Path.IsSafeLocalProviderPath(schema.Path) {
++			return nil, fmt.Errorf("provider file path is not allowed: %s", schema.Path)
+ 		}
++		path := C.Path.Resolve(schema.Path)
+ 		vehicle = resource.NewFileVehicle(path)
+ 	case "http":
+-		path := C.Path.GetPathByHash("proxies", schema.URL)
+-		if schema.Path != "" {
+-			path = C.Path.Resolve(schema.Path)
+-			if !C.Path.IsSafePath(path) {
+-				return nil, C.Path.ErrNotSafePath(path)
+-			}
++		// HTTP provider cache paths are kernel-owned. Subscription-provided
++		// paths are intentionally ignored so they cannot address app data.
++		path := C.Path.ProviderCachePath(C.ProviderCacheKindProxy, name, schema.URL)
++		if path == "" {
++			return nil, errors.New("provider cache path unavailable")
+ 		}
+-		vehicle = resource.NewHTTPVehicle(schema.URL, path, schema.Proxy, schema.Header, resource.DefaultHttpTimeout, schema.SizeLimit)
++		vehicle = resource.NewProviderHTTPVehicle(schema.URL, path, C.Path.ProviderCacheRoot(), schema.Proxy, schema.Header, resource.DefaultHttpTimeout, schema.SizeLimit)
+ 	case "inline":
+ 		return NewInlineProvider(name, schema.Payload, parser, hc)
+ 	default:
+diff --git a/adapter/provider/provider.go b/adapter/provider/provider.go
+index fa7d56bc21af615c715ac09737449fa45559b809..a349af52f12086c39df600dd947e9b0502be43ba 100644
+--- a/adapter/provider/provider.go
++++ b/adapter/provider/provider.go
+@@ -149,6 +149,13 @@ func (pp *proxySetProvider) Update() error {
+ 	return err
+ }
+ 
++// UpdateGuarded refreshes this provider only while guard allows it, avoiding
++// stale writes into the active configuration's cache or provider state.
++func (pp *proxySetProvider) UpdateGuarded(guard func() bool) error {
++	_, _, err := pp.Fetcher.UpdateGuarded(guard)
++	return err
++}
++
+ func (pp *proxySetProvider) Initial() error {
+ 	if err := pp.baseProvider.Initial(); err != nil {
+ 		return err
+diff --git a/component/resource/fetcher.go b/component/resource/fetcher.go
+index 464af2e702a2fbd174d96f4316cc7f9e598a2236..38d6e55aebd2da53cd23e8ff6ba607c899ef0756 100644
+--- a/component/resource/fetcher.go
++++ b/component/resource/fetcher.go
+@@ -2,6 +2,7 @@ package resource
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"io"
+ 	"io/fs"
+ 	"os"
+@@ -17,6 +18,11 @@ import (
+ 	"github.com/samber/lo"
+ )
+ 
++// ErrUpdateSuperseded marks a guarded refresh that was abandoned because the
++// configuration identity changed while it was in flight. No cache, timestamp,
++// or provider state is updated in that case.
++var ErrUpdateSuperseded = errors.New("provider update superseded")
++
+ type Parser[V any] func([]byte) (V, error)
+ type BundleFile func() (fs.File, error)
+ 
+@@ -54,9 +60,23 @@ func (f *Fetcher[V]) UpdatedAt() time.Time {
+ }
+ 
+ func (f *Fetcher[V]) Initial() (V, error) {
+-	if stat, fErr := os.Stat(f.vehicle.Path()); fErr == nil {
++	var (
++		stat os.FileInfo
++		fErr error
++		buf  []byte
++	)
++	if h, ok := f.vehicle.(*HTTPVehicle); ok && h.cacheRoot != "" {
++		// Provider caches are read without following symlinks and only from
++		// within the kernel-owned cache root.
++		buf, stat, fErr = h.readProviderCache()
++	} else {
++		stat, fErr = os.Stat(f.vehicle.Path())
++		if fErr == nil {
++			buf, fErr = os.ReadFile(f.vehicle.Path())
++		}
++	}
++	if fErr == nil {
+ 		// local file exists, use it first
+-		buf, err := os.ReadFile(f.vehicle.Path())
+ 		modTime := stat.ModTime()
+ 		contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), false)
+ 		f.updatedAt = modTime // reset updatedAt to file's modTime
+@@ -114,12 +134,34 @@ func (f *Fetcher[V]) Initial() (V, error) {
+ }
+ 
+ func (f *Fetcher[V]) Update() (V, bool, error) {
+-	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
++	return f.UpdateGuarded(nil)
++}
++
++// UpdateGuarded refreshes the provider only while guard reports that the
++// owning configuration is still active. The guard is rechecked before
++// response callbacks, cache writes, and provider state publication.
++func (f *Fetcher[V]) UpdateGuarded(guard func() bool) (V, bool, error) {
++	allowed := func() bool { return guard == nil || guard() }
++	if !allowed() {
++		return lo.Empty[V](), false, ErrUpdateSuperseded
++	}
++	var (
++		buf  []byte
++		hash utils.HashType
++		err  error
++	)
++	if guarded, ok := f.vehicle.(GuardedVehicle); ok && guard != nil {
++		buf, hash, err = guarded.ReadGuarded(f.ctx, f.hash, guard)
++	} else {
++		buf, hash, err = f.vehicle.Read(f.ctx, f.hash)
++	}
+ 	if err != nil {
+-		f.backoff.AddAttempt() // add a failed attempt to backoff
++		if !errors.Is(err, ErrUpdateSuperseded) {
++			f.backoff.AddAttempt() // add a failed attempt to backoff
++		}
+ 		return lo.Empty[V](), false, err
+ 	}
+-	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
++	return f.loadBufGuarded(buf, hash, f.vehicle.Type() != P.File, guard)
+ }
+ 
+ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+@@ -127,13 +169,25 @@ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+ }
+ 
+ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (V, bool, error) {
++	return f.loadBufGuarded(buf, hash, updateFile, nil)
++}
++
++func (f *Fetcher[V]) loadBufGuarded(buf []byte, hash utils.HashType, updateFile bool, guard func() bool) (V, bool, error) {
++	allowed := func() bool { return guard == nil || guard() }
+ 	f.loadBufMutex.Lock()
+ 	defer f.loadBufMutex.Unlock()
+ 
++	if !allowed() {
++		return lo.Empty[V](), false, ErrUpdateSuperseded
++	}
+ 	now := time.Now()
+ 	if f.hash.Equal(hash) {
+ 		if updateFile {
+-			_ = os.Chtimes(f.vehicle.Path(), now, now)
++			// Do not let an unchanged refresh follow a provider-cache path:
++			// os.Chtimes would traverse a symlink placed at the target.
++			if h, ok := f.vehicle.(*HTTPVehicle); !ok || h.cacheRoot == "" {
++				_ = os.Chtimes(f.vehicle.Path(), now, now)
++			}
+ 		}
+ 		f.updatedAt = now
+ 		f.backoff.Reset() // no error, reset backoff
+@@ -149,6 +203,9 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
+ 		f.backoff.AddAttempt() // add a failed attempt to backoff
+ 		return lo.Empty[V](), false, err
+ 	}
++	if !allowed() {
++		return lo.Empty[V](), false, ErrUpdateSuperseded
++	}
+ 	f.backoff.Reset() // no error, reset backoff
+ 
+ 	if updateFile {
+@@ -156,6 +213,9 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
+ 			return lo.Empty[V](), false, err
+ 		}
+ 	}
++	if !allowed() {
++		return lo.Empty[V](), false, ErrUpdateSuperseded
++	}
+ 	f.updatedAt = now
+ 	f.hash = hash
+ 
+diff --git a/component/resource/vehicle.go b/component/resource/vehicle.go
+index 86fb3948fea9ffece37658a241cc89c674aa288f..02ea930fbfc2d8915f0bd8364aee81aa210d41d4 100644
+--- a/component/resource/vehicle.go
++++ b/component/resource/vehicle.go
+@@ -6,6 +6,7 @@ import (
+ 	"io"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/utils"
+@@ -38,13 +39,159 @@ func SetETag(b bool) {
+ func safeWrite(path string, buf []byte) error {
+ 	dir := filepath.Dir(path)
+ 
+-	if _, err := os.Stat(dir); os.IsNotExist(err) {
++	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+ 		if err := os.MkdirAll(dir, dirMode); err != nil {
+ 			return err
+ 		}
++	} else if err != nil {
++		return err
+ 	}
++	resolvedDir, err := filepath.EvalSymlinks(dir)
++	if err != nil {
++		return err
++	}
++	root, err := os.OpenRoot(resolvedDir)
++	if err != nil {
++		return err
++	}
++	defer root.Close()
++	base := filepath.Base(path)
++	if base == "" || base == "." || base == string(filepath.Separator) {
++		return errors.New("invalid write target")
++	}
++	if info, err := root.Lstat(base); err == nil {
++		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
++			return errors.New("refusing to write through symlink or non-regular file")
++		}
++	} else if !os.IsNotExist(err) {
++		return err
++	}
++	f, err := root.OpenFile(base, os.O_WRONLY|os.O_CREATE, fileMode)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	info, err := root.Lstat(base)
++	if err != nil {
++		return err
++	}
++	fileInfo, err := f.Stat()
++	if err != nil {
++		return err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || !os.SameFile(info, fileInfo) {
++		return errors.New("refusing to write through symlink")
++	}
++	if err := f.Truncate(0); err != nil {
++		return err
++	}
++	_, err = f.WriteAt(buf, 0)
++	return err
++}
+ 
+-	return os.WriteFile(path, buf, fileMode)
++func ensureProviderCacheRoot(cleanRoot string) (string, error) {
++	parent := filepath.Dir(cleanRoot)
++	base := filepath.Base(cleanRoot)
++	if base == "" || base == "." || base == string(filepath.Separator) {
++		return "", errors.New("invalid provider cache root")
++	}
++	resolvedParent, err := filepath.EvalSymlinks(parent)
++	if err != nil {
++		return "", err
++	}
++	candidate := filepath.Join(resolvedParent, base)
++	info, err := os.Lstat(candidate)
++	if os.IsNotExist(err) {
++		if err := os.Mkdir(candidate, dirMode); err != nil {
++			return "", err
++		}
++		info, err = os.Lstat(candidate)
++	}
++	if err != nil {
++		return "", err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
++		return "", errors.New("provider cache root must be a real directory")
++	}
++	return candidate, nil
++}
++
++func safeWriteProviderCache(cacheRoot, path string, buf []byte) error {
++	cleanRoot := filepath.Clean(cacheRoot)
++	cleanPath := filepath.Clean(path)
++	if cleanRoot == "" || !filepath.IsAbs(cleanRoot) || !filepath.IsAbs(cleanPath) {
++		return errors.New("provider cache paths must be absolute")
++	}
++	rel, err := filepath.Rel(cleanRoot, cleanPath)
++	if err != nil || rel == "." || !filepath.IsLocal(rel) {
++		return errors.New("provider cache path escapes provider cache root")
++	}
++	rootPath, err := ensureProviderCacheRoot(cleanRoot)
++	if err != nil {
++		return err
++	}
++	parts := strings.Split(filepath.ToSlash(rel), "/")
++	if len(parts) < 2 {
++		return errors.New("invalid provider cache path depth")
++	}
++	current := rootPath
++	for i, part := range parts {
++		if part == "" || part == "." || part == ".." || strings.ContainsRune(part, 0) {
++			return errors.New("invalid provider cache path component")
++		}
++		next := filepath.Join(current, filepath.FromSlash(part))
++		if i == len(parts)-1 {
++			break
++		}
++		info, err := os.Lstat(next)
++		if os.IsNotExist(err) {
++			if err := os.Mkdir(next, dirMode); err != nil {
++				return err
++			}
++			info, err = os.Lstat(next)
++		}
++		if err != nil {
++			return err
++		}
++		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
++			return errors.New("provider cache directory cannot contain symlinks")
++		}
++		current = next
++	}
++	root, err := os.OpenRoot(rootPath)
++	if err != nil {
++		return err
++	}
++	defer root.Close()
++	relSlash := filepath.ToSlash(rel)
++	if info, err := root.Lstat(relSlash); err == nil {
++		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
++			return errors.New("provider cache target cannot be a symlink or non-regular file")
++		}
++	} else if !os.IsNotExist(err) {
++		return err
++	}
++	f, err := root.OpenFile(relSlash, os.O_WRONLY|os.O_CREATE, fileMode)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	info, err := root.Lstat(relSlash)
++	if err != nil {
++		return err
++	}
++	fileInfo, err := f.Stat()
++	if err != nil {
++		return err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || !os.SameFile(info, fileInfo) {
++		return errors.New("provider cache target cannot be a symlink")
++	}
++	if err := f.Truncate(0); err != nil {
++		return err
++	}
++	_, err = f.WriteAt(buf, 0)
++	return err
+ }
+ 
+ type FileVehicle struct {
+@@ -87,6 +234,7 @@ func NewFileVehicle(path string) *FileVehicle {
+ type HTTPVehicle struct {
+ 	url       string
+ 	path      string
++	cacheRoot string
+ 	proxy     string
+ 	header    http.Header
+ 	timeout   time.Duration
+@@ -112,14 +260,105 @@ func (h *HTTPVehicle) Proxy() string {
+ }
+ 
+ func (h *HTTPVehicle) Write(buf []byte) error {
++	if h.cacheRoot != "" {
++		return safeWriteProviderCache(h.cacheRoot, h.path, buf)
++	}
+ 	return safeWrite(h.path, buf)
+ }
+ 
++// readProviderCache reads a previously cached provider response through the
++// isolated cache root. Symlinks in the root, any intermediate directory or the
++// final target are rejected instead of being followed.
++func (h *HTTPVehicle) readProviderCache() ([]byte, os.FileInfo, error) {
++	cleanRoot := filepath.Clean(h.cacheRoot)
++	cleanPath := filepath.Clean(h.path)
++	if cleanRoot == "" || !filepath.IsAbs(cleanRoot) || !filepath.IsAbs(cleanPath) {
++		return nil, nil, errors.New("provider cache paths must be absolute")
++	}
++	rel, err := filepath.Rel(cleanRoot, cleanPath)
++	if err != nil || rel == "." || !filepath.IsLocal(rel) {
++		return nil, nil, errors.New("provider cache path escapes provider cache root")
++	}
++	rootInfo, err := os.Lstat(cleanRoot)
++	if err != nil {
++		return nil, nil, err
++	}
++	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
++		return nil, nil, errors.New("provider cache root must be a real directory")
++	}
++	current := cleanRoot
++	parts := strings.Split(filepath.ToSlash(rel), "/")
++	for i, part := range parts {
++		if part == "" || part == "." || part == ".." || strings.ContainsRune(part, 0) {
++			return nil, nil, errors.New("invalid provider cache path component")
++		}
++		current = filepath.Join(current, filepath.FromSlash(part))
++		info, err := os.Lstat(current)
++		if err != nil {
++			return nil, nil, err
++		}
++		if info.Mode()&os.ModeSymlink != 0 {
++			return nil, nil, errors.New("provider cache path contains a symlink")
++		}
++		if i < len(parts)-1 && !info.IsDir() {
++			return nil, nil, errors.New("provider cache path component is not a directory")
++		}
++		if i == len(parts)-1 && !info.Mode().IsRegular() {
++			return nil, nil, errors.New("provider cache target is not a regular file")
++		}
++	}
++	root, err := os.OpenRoot(cleanRoot)
++	if err != nil {
++		return nil, nil, err
++	}
++	defer root.Close()
++	relSlash := filepath.ToSlash(rel)
++	f, err := root.Open(relSlash)
++	if err != nil {
++		return nil, nil, err
++	}
++	defer f.Close()
++	info, err := root.Lstat(relSlash)
++	if err != nil {
++		return nil, nil, err
++	}
++	fileInfo, err := f.Stat()
++	if err != nil {
++		return nil, nil, err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || !os.SameFile(info, fileInfo) {
++		return nil, nil, errors.New("refusing to read through symlink")
++	}
++	buf, err := io.ReadAll(f)
++	if err != nil {
++		return nil, nil, err
++	}
++	return buf, info, nil
++}
++
+ func (h *HTTPVehicle) SetInRead(fn func(response *http.Response)) {
+ 	h.inRead = fn
+ }
+ 
++// GuardedVehicle is a vehicle whose network read can be cancelled before any
++// side-effecting callback or response publication when ownership changes.
++type GuardedVehicle interface {
++	ReadGuarded(ctx context.Context, oldHash utils.HashType, guard func() bool) (buf []byte, hash utils.HashType, err error)
++}
++
+ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []byte, hash utils.HashType, err error) {
++	return h.read(ctx, oldHash, nil)
++}
++
++func (h *HTTPVehicle) ReadGuarded(ctx context.Context, oldHash utils.HashType, guard func() bool) (buf []byte, hash utils.HashType, err error) {
++	if guard == nil {
++		return h.read(ctx, oldHash, nil)
++	}
++	return h.read(ctx, oldHash, guard)
++}
++
++func (h *HTTPVehicle) read(ctx context.Context, oldHash utils.HashType, guard func() bool) (buf []byte, hash utils.HashType, err error) {
++	allowed := func() bool { return guard == nil || guard() }
+ 	ctx, cancel := context.WithTimeout(ctx, h.timeout)
+ 	defer cancel()
+ 	header := h.header
+@@ -142,6 +381,9 @@ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []b
+ 	}
+ 	defer resp.Body.Close()
+ 
++	if !allowed() {
++		return nil, utils.HashType{}, ErrUpdateSuperseded
++	}
+ 	if h.inRead != nil {
+ 		h.inRead(resp)
+ 	}
+@@ -182,3 +424,12 @@ func NewHTTPVehicle(url string, path string, proxy string, header http.Header, t
+ 		sizeLimit: sizeLimit,
+ 	}
+ }
++
++// NewProviderHTTPVehicle creates an HTTP vehicle whose cache writes are confined
++// to cacheRoot and never follow symlink components. Geo/other updaters keep using
++// NewHTTPVehicle and its legacy behavior.
++func NewProviderHTTPVehicle(url string, path string, cacheRoot string, proxy string, header http.Header, timeout time.Duration, sizeLimit int64) *HTTPVehicle {
++	v := NewHTTPVehicle(url, path, proxy, header, timeout, sizeLimit)
++	v.cacheRoot = cacheRoot
++	return v
++}
+diff --git a/config/config.go b/config/config.go
+index c8c9e1c9d924fe456dccc648244fa157d62f7182..b4c28a77a0fbe97ad607e922ee72bd3f9457a36e 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -8,6 +8,7 @@ import (
+ 	"net/url"
+ 	"path/filepath"
+ 	"strings"
++	"sync"
+ 	"time"
+ 	_ "unsafe"
+ 
+@@ -466,14 +467,29 @@ type RawConfig struct {
+ 	ClashForAndroid RawClashForAndroid `yaml:"clash-for-android" json:"clash-for-android"`
+ }
+ 
++// ParseOptions scopes provider cache derivation and optional side-effect-free
++// validation. All parse entry points are serialized because several upstream
++// parse steps temporarily touch package-level state.
++type ParseOptions struct {
++	ProviderNamespace string
++	ProviderCacheRoot string
++	Validation        bool
++}
++
++var parseMu sync.Mutex
++
+ // Parse config
+ func Parse(buf []byte) (*Config, error) {
++	return ParseWithOptions(buf, ParseOptions{})
++}
++
++func ParseWithOptions(buf []byte, options ParseOptions) (*Config, error) {
+ 	rawCfg, err := UnmarshalRawConfig(buf)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+-	return ParseRawConfig(rawCfg)
++	return ParseRawConfigWithOptions(rawCfg, options)
+ }
+ 
+ func DefaultRawConfig() *RawConfig {
+@@ -617,6 +633,22 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
+ }
+ 
+ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
++	return ParseRawConfigWithOptions(rawCfg, ParseOptions{})
++}
++
++func ParseRawConfigWithOptions(rawCfg *RawConfig, options ParseOptions) (*Config, error) {
++	parseMu.Lock()
++	defer parseMu.Unlock()
++
++	restoreProviderScope := C.SetProviderCacheScope(options.ProviderNamespace, options.ProviderCacheRoot)
++	defer restoreProviderScope()
++	restoreGeoValidation := RC.SetGeoValidationMode(options.Validation)
++	defer restoreGeoValidation()
++
++	return parseRawConfig(rawCfg, options.Validation)
++}
++
++func parseRawConfig(rawCfg *RawConfig, validation bool) (*Config, error) {
+ 	config := &Config{}
+ 	log.Infoln("Start initial configuration in progress") //Segment finished in xxm
+ 	startTime := time.Now()
+@@ -630,8 +662,10 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	// We need to temporarily apply some configuration in general and roll back after parsing the complete configuration.
+ 	// The loading and downloading of geodata in the parseRules and parseRuleProviders rely on these.
+ 	// This implementation is very disgusting, but there is currently no better solution
+-	rollback := temporaryUpdateGeneral(config.General)
+-	defer rollback()
++	if !validation {
++		rollback := temporaryUpdateGeneral(config.General)
++		defer rollback()
++	}
+ 
+ 	controller, err := parseController(rawCfg)
+ 	if err != nil {
+@@ -684,7 +718,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 
+ 	log.Infoln("Geodata Loader mode: %s", geodata.LoaderName())
+ 	log.Infoln("Geosite Matcher implementation: %s", geodata.SiteMatcherName())
+-	ruleProviders, err := parseRuleProviders(rawCfg)
++	ruleProviders, err := parseRuleProviders(rawCfg, validation)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -710,7 +744,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 
+ 	parseIPV6(rawCfg) // must before DNS and Tun
+ 
+-	dnsCfg, err := parseDNS(rawCfg, ruleProviders)
++	dnsCfg, err := parseDNS(rawCfg, ruleProviders, validation)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -1011,8 +1045,11 @@ func parseListeners(cfg *RawConfig) (listeners map[string]C.InboundListener, err
+ 	return
+ }
+ 
+-func parseRuleProviders(cfg *RawConfig) (ruleProviders map[string]P.RuleProvider, err error) {
+-	RP.SetTunnel(T.Tunnel)
++func parseRuleProviders(cfg *RawConfig, validation bool) (ruleProviders map[string]P.RuleProvider, err error) {
++	if !validation {
++		// Parsing for validation must not mutate package-level runtime state.
++		RP.SetTunnel(T.Tunnel)
++	}
+ 	ruleProviders = map[string]P.RuleProvider{}
+ 	// parse rule provider
+ 	for name, mapping := range cfg.RuleProvider {
+@@ -1400,7 +1437,7 @@ func parseNameServerPolicy(nsPolicy *orderedmap.OrderedMap[string, any], adapter
+ 	return policy, nil
+ }
+ 
+-func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS, error) {
++func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider, validation bool) (*DNS, error) {
+ 	cfg := rawCfg.DNS
+ 	if cfg.Enable && len(cfg.NameServer) == 0 {
+ 		return nil, fmt.Errorf("if DNS configuration is turned on, NameServer cannot be empty")
+@@ -1531,7 +1568,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
+ 			pool, err := fakeip.New(fakeip.Options{
+ 				IPNet:       dnsCfg.FakeIPRange,
+ 				Size:        1000,
+-				Persistence: rawCfg.Profile.StoreFakeIP,
++				Persistence: rawCfg.Profile.StoreFakeIP && !validation,
+ 			})
+ 			if err != nil {
+ 				return nil, err
+@@ -1543,7 +1580,7 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
+ 			pool6, err := fakeip.New(fakeip.Options{
+ 				IPNet:       dnsCfg.FakeIPRange6,
+ 				Size:        1000,
+-				Persistence: rawCfg.Profile.StoreFakeIP,
++				Persistence: rawCfg.Profile.StoreFakeIP && !validation,
+ 			})
+ 			if err != nil {
+ 				return nil, err
+diff --git a/config/provider_isolation_test.go b/config/provider_isolation_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b67e7bccf5b6028e2a04f3969d213a9eda9d01c
+--- /dev/null
++++ b/config/provider_isolation_test.go
+@@ -0,0 +1,500 @@
++package config_test
++
++import (
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	"github.com/metacubex/mihomo/component/resource"
++	"github.com/metacubex/mihomo/config"
++	C "github.com/metacubex/mihomo/constant"
++	_ "github.com/metacubex/mihomo/hub/executor"
++	T "github.com/metacubex/mihomo/tunnel"
++)
++
++func setupIsolatedHome(t *testing.T) string {
++	t.Helper()
++	oldHome := C.Path.HomeDir()
++	oldConfig := C.Path.Config()
++	home := t.TempDir()
++	C.SetHomeDir(home)
++	C.SetConfig(filepath.Join(home, "config.yaml"))
++	t.Cleanup(func() {
++		C.SetHomeDir(oldHome)
++		C.SetConfig(oldConfig)
++	})
++	return home
++}
++
++func writeTestFile(t *testing.T, path, content string) {
++	t.Helper()
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func readTestFile(t *testing.T, path string) string {
++	t.Helper()
++	b, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatalf("read %s: %v", path, err)
++	}
++	return string(b)
++}
++
++func providerConfigYAML(proxyURL, ruleURL string) string {
++	return fmt.Sprintf(`
++mixed-port: 0
++mode: rule
++proxy-providers:
++  airport:
++    type: http
++    url: %s
++    path: profiles/index.json
++    interval: 3600
++  inline-airport:
++    type: inline
++    payload:
++      - name: inline-s1
++        type: socks5
++        server: 127.0.0.1
++        port: 1080
++rule-providers:
++  airport:
++    type: http
++    behavior: classical
++    format: yaml
++    url: %s
++    path: ../config.yaml
++    interval: 3600
++  inline-rules:
++    type: inline
++    behavior: classical
++    payload:
++      - DOMAIN,inline.example
++rules:
++  - MATCH,DIRECT
++`, proxyURL, ruleURL)
++}
++
++func TestProviderHTTPCacheIsolationAndURLRotation(t *testing.T) {
++	home := setupIsolatedHome(t)
++	profilesIndex := filepath.Join(home, "profiles", "index.json")
++	configYAML := filepath.Join(home, "config.yaml")
++	cacheDB := filepath.Join(home, "cache.db")
++	writeTestFile(t, profilesIndex, "PROFILES-INDEX-SENTINEL")
++	writeTestFile(t, configYAML, "CONFIG-SENTINEL")
++	writeTestFile(t, cacheDB, "CACHE-SENTINEL")
++
++	var proxyRequests atomic.Int32
++	var ruleRequests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/proxy-v1":
++			proxyRequests.Add(1)
++			_, _ = w.Write([]byte("proxies:\n  - name: s1\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n"))
++		case "/proxy-v2":
++			proxyRequests.Add(1)
++			_, _ = w.Write([]byte("proxies:\n  - name: s2\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n"))
++		case "/rule-v1":
++			ruleRequests.Add(1)
++			_, _ = w.Write([]byte("payload:\n  - DOMAIN,example.com\n"))
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer server.Close()
++
++	cacheRoot := filepath.Join(home, C.ProviderCacheDirName)
++	proxyURLV1 := server.URL + "/proxy-v1"
++	ruleURL := server.URL + "/rule-v1"
++	cfgA, err := config.ParseWithOptions([]byte(providerConfigYAML(proxyURLV1, ruleURL)), config.ParseOptions{ProviderNamespace: "profile-a"})
++	if err != nil {
++		t.Fatalf("parse profile-a config failed: %v", err)
++	}
++	if C.Path.ProviderCacheNamespace() != "" {
++		t.Fatalf("parse scope leaked after ParseWithOptions: %q", C.Path.ProviderCacheNamespace())
++	}
++	if got := cfgA.Providers["inline-airport"]; got == nil || got.Count() != 1 {
++		t.Fatalf("inline proxy provider was not kept intact: %#v", got)
++	}
++	if got := cfgA.RuleProviders["inline-rules"]; got == nil || got.Count() != 1 {
++		t.Fatalf("inline rule provider was not kept intact: %#v", got)
++	}
++	if err := cfgA.Providers["airport"].Update(); err != nil {
++		t.Fatalf("update profile-a proxy provider: %v", err)
++	}
++	if err := cfgA.RuleProviders["airport"].Update(); err != nil {
++		t.Fatalf("update profile-a rule provider: %v", err)
++	}
++	expectedProxyV1, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindProxy, "profile-a", "airport", proxyURLV1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	expectedRule, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindRule, "profile-a", "airport", ruleURL)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(readTestFile(t, expectedProxyV1), "name: s1") {
++		t.Fatalf("proxy cache missing fetched content: %s", expectedProxyV1)
++	}
++	if !strings.Contains(readTestFile(t, expectedRule), "example.com") {
++		t.Fatalf("rule cache missing fetched content: %s", expectedRule)
++	}
++	if expectedProxyV1 == expectedRule {
++		t.Fatal("proxy and rule providers shared a cache file")
++	}
++	// Subscription-supplied path was ignored: protected business files remain intact.
++	if readTestFile(t, profilesIndex) != "PROFILES-INDEX-SENTINEL" {
++		t.Fatal("malicious proxy-provider path overwrote profiles/index.json")
++	}
++	if readTestFile(t, configYAML) != "CONFIG-SENTINEL" {
++		t.Fatal("malicious rule-provider path overwrote config.yaml")
++	}
++	if readTestFile(t, cacheDB) != "CACHE-SENTINEL" {
++		t.Fatal("malicious provider path overwrote cache.db")
++	}
++
++	// Same provider name/URL in a different profile namespace stays isolated.
++	cfgB, err := config.ParseWithOptions([]byte(providerConfigYAML(proxyURLV1, ruleURL)), config.ParseOptions{ProviderNamespace: "profile-b"})
++	if err != nil {
++		t.Fatalf("parse profile-b config failed: %v", err)
++	}
++	if err := cfgB.Providers["airport"].Update(); err != nil {
++		t.Fatalf("update profile-b proxy provider: %v", err)
++	}
++	expectedProxyB, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindProxy, "profile-b", "airport", proxyURLV1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if expectedProxyB == expectedProxyV1 {
++		t.Fatal("profile namespaces shared a proxy cache path")
++	}
++	if !strings.Contains(readTestFile(t, expectedProxyB), "name: s1") {
++		t.Fatal("profile-b cache was not written")
++	}
++
++	// Changing the subscription URL rotates the cache path; the previous file is
++	// retained because it may still belong to another config generation.
++	proxyURLV2 := server.URL + "/proxy-v2"
++	cfgAV2, err := config.ParseWithOptions([]byte(providerConfigYAML(proxyURLV2, ruleURL)), config.ParseOptions{ProviderNamespace: "profile-a"})
++	if err != nil {
++		t.Fatalf("parse rotated URL config failed: %v", err)
++	}
++	if err := cfgAV2.Providers["airport"].Update(); err != nil {
++		t.Fatalf("update rotated proxy provider: %v", err)
++	}
++	expectedProxyV2, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindProxy, "profile-a", "airport", proxyURLV2)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if expectedProxyV2 == expectedProxyV1 {
++		t.Fatal("URL rotation reused previous cache path")
++	}
++	if !strings.Contains(readTestFile(t, expectedProxyV2), "name: s2") {
++		t.Fatal("rotated cache missing new subscription content")
++	}
++	if !strings.Contains(readTestFile(t, expectedProxyV1), "name: s1") {
++		t.Fatal("old URL cache file was removed or rewritten")
++	}
++	if readTestFile(t, expectedProxyV2) != strings.ReplaceAll(readTestFile(t, expectedProxyV2), "s1", "s2") {
++		t.Fatal("unexpected cache content")
++	}
++	if proxyRequests.Load() < 3 || ruleRequests.Load() < 1 {
++		t.Fatalf("expected real fetches, proxy=%d rule=%d", proxyRequests.Load(), ruleRequests.Load())
++	}
++}
++
++func TestProviderFileCompatibilityAndProtectedPathRejection(t *testing.T) {
++	home := setupIsolatedHome(t)
++	outside := t.TempDir()
++	writeTestFile(t, filepath.Join(home, "fixture.yaml"), "proxies:\n  - name: local-s1\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n")
++	writeTestFile(t, filepath.Join(home, "profiles", "index.json"), "PROFILES")
++	writeTestFile(t, filepath.Join(home, "config.yaml"), "CONFIG")
++	writeTestFile(t, filepath.Join(home, "cache.db"), "CACHE")
++	writeTestFile(t, filepath.Join(home, ".cache", "hidden.yaml"), "proxies: []\n")
++	writeTestFile(t, filepath.Join(outside, "secret.yaml"), "proxies: []\n")
++	if err := os.Symlink(filepath.Join(outside, "secret.yaml"), filepath.Join(home, "escape.yaml")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(filepath.Join(home, "profiles"), filepath.Join(home, "linked-profiles")); err != nil {
++		t.Fatal(err)
++	}
++
++	fileConfig := func(path string) string {
++		return fmt.Sprintf("mixed-port: 0\nproxy-providers:\n  local:\n    type: file\n    path: %s\nrules:\n  - MATCH,DIRECT\n", path)
++	}
++	for _, valid := range []string{"./fixture.yaml", "fixture.yaml"} {
++		cfg, err := config.Parse([]byte(fileConfig(valid)))
++		if err != nil {
++			t.Fatalf("valid legacy file provider %q rejected: %v", valid, err)
++		}
++		p := cfg.Providers["local"]
++		if p == nil {
++			t.Fatalf("valid legacy file provider %q missing", valid)
++		}
++		if err := p.Update(); err != nil {
++			t.Fatalf("valid legacy file provider %q update failed: %v", valid, err)
++		}
++		if p.Count() != 1 || p.Proxies()[0].Name() != "local-s1" {
++			t.Fatalf("valid legacy file provider %q did not load fixture: count=%d", valid, p.Count())
++		}
++	}
++	rejected := []string{
++		"profiles/index.json", "./profiles/index.json", "provider-cache/active.yaml",
++		"geo/geoip.dat", ".cache/hidden.yaml", "config.yaml", "cache.db",
++		"../outside.yaml", filepath.Join(outside, "secret.yaml"), "escape.yaml",
++		"linked-profiles/index.json",
++	}
++	for _, path := range rejected {
++		_, err := config.Parse([]byte(fileConfig(path)))
++		if err == nil {
++			t.Errorf("unsafe file provider path %q accepted", path)
++			continue
++		}
++		if !strings.Contains(err.Error(), "provider file path is not allowed") {
++			t.Errorf("unsafe path %q rejected with unexpected error: %v", path, err)
++		}
++	}
++	if readTestFile(t, filepath.Join(home, "profiles", "index.json")) != "PROFILES" {
++		t.Fatal("protected profiles file changed")
++	}
++	if readTestFile(t, filepath.Join(home, "config.yaml")) != "CONFIG" {
++		t.Fatal("protected config changed")
++	}
++	if readTestFile(t, filepath.Join(home, "cache.db")) != "CACHE" {
++		t.Fatal("protected cache changed")
++	}
++}
++
++func TestValidationParseHasNoRuntimeOrFileSideEffects(t *testing.T) {
++	home := setupIsolatedHome(t)
++	profilesIndex := filepath.Join(home, "profiles", "index.json")
++	configYAML := filepath.Join(home, "config.yaml")
++	writeTestFile(t, profilesIndex, "PROFILES-ACTIVE")
++	writeTestFile(t, configYAML, "CONFIG-ACTIVE")
++	writeTestFile(t, filepath.Join(home, "fixture.yaml"), "proxies: []\n")
++	cacheRoot := filepath.Join(home, C.ProviderCacheDirName)
++	activeURL := "https://active.invalid/sub"
++	activeCache, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindProxy, "active-profile", "airport", activeURL)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writeTestFile(t, activeCache, "ACTIVE-CACHE-SENTINEL")
++	activeRuleCache, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindRule, "active-profile", "airport", activeURL)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writeTestFile(t, activeRuleCache, "ACTIVE-RULE-SENTINEL")
++
++	// If persistence were enabled, fakeip would open/create <home>/cache.db.
++	if _, err := os.Lstat(filepath.Join(home, "cache.db")); !os.IsNotExist(err) {
++		t.Fatalf("precondition: cache.db should not exist before validation: %v", err)
++	}
++	validationRoot := filepath.Join(t.TempDir(), "validation-root")
++	if err := os.MkdirAll(validationRoot, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	var requests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		_, _ = w.Write([]byte("proxies: []\n"))
++	}))
++	defer server.Close()
++
++	oldGeoMode := geodata.GeodataMode()
++	oldLoader := geodata.LoaderName()
++	oldETag := resource.ETag()
++	t.Cleanup(func() {
++		geodata.SetGeodataMode(oldGeoMode)
++		geodata.SetLoader(oldLoader)
++		resource.SetETag(oldETag)
++	})
++	// Pick values opposite to the current runtime globals so temporaryUpdateGeneral
++	// would be observable through these accessors if validation called it.
++	geodata.SetGeodataMode(!oldGeoMode)
++	geodata.SetLoader("memconservative")
++	if geodata.LoaderName() == oldLoader {
++		geodata.SetLoader("standard")
++	}
++	resource.SetETag(!oldETag)
++	beforeGeoMode := geodata.GeodataMode()
++	beforeLoader := geodata.LoaderName()
++	beforeETag := resource.ETag()
++
++	validationYAML := fmt.Sprintf(`
++mixed-port: 0
++mode: global
++ipv6: true
++geodata-mode: %t
++geodata-loader: %s
++etag-support: %t
++profile:
++  store-selected: true
++  store-fake-ip: true
++dns:
++  enable: true
++  ipv6: true
++  enhanced-mode: fake-ip
++  nameserver:
++    - 223.5.5.5
++  fallback:
++    - 1.1.1.1
++  fallback-filter:
++    geoip: true
++    geosite:
++      - cn
++proxy-providers:
++  airport:
++    type: http
++    url: %s
++    path: profiles/index.json
++  local:
++    type: file
++    path: ./fixture.yaml
++rule-providers:
++  remote-rules:
++    type: http
++    behavior: classical
++    url: %s
++    path: cache.db
++    interval: 3600
++rules:
++  - GEOIP,CN,DIRECT
++  - GEOSITE,cn,DIRECT
++  - MATCH,DIRECT
++`, !beforeGeoMode, func() string {
++		if beforeLoader == "memconservative" {
++			return "standard"
++		}
++		return "memconservative"
++	}(), !beforeETag, server.URL+"/proxy", server.URL+"/rules")
++
++	cfg, err := config.ParseWithOptions([]byte(validationYAML), config.ParseOptions{
++		ProviderNamespace: "validation-test",
++		ProviderCacheRoot: validationRoot,
++		Validation:        true,
++	})
++	if err != nil {
++		t.Fatalf("structurally valid config failed validation (geo/network must not block it): %v", err)
++	}
++	if cfg == nil || cfg.Proxies == nil {
++		t.Fatal("validation returned no parsed config")
++	}
++	if requests.Load() != 0 {
++		t.Fatalf("validation performed %d provider network requests", requests.Load())
++	}
++	if _, err := os.Lstat(filepath.Join(home, "cache.db")); !os.IsNotExist(err) {
++		t.Fatalf("validation opened/created cache.db via fake-ip persistence: %v", err)
++	}
++	if readTestFile(t, profilesIndex) != "PROFILES-ACTIVE" {
++		t.Fatal("validation changed profiles/index.json")
++	}
++	if readTestFile(t, configYAML) != "CONFIG-ACTIVE" {
++		t.Fatal("validation changed config.yaml")
++	}
++	if readTestFile(t, activeCache) != "ACTIVE-CACHE-SENTINEL" {
++		t.Fatal("validation changed active proxy provider cache")
++	}
++	if readTestFile(t, activeRuleCache) != "ACTIVE-RULE-SENTINEL" {
++		t.Fatal("validation changed active rule provider cache")
++	}
++	if entries, err := os.ReadDir(validationRoot); err != nil || len(entries) != 0 {
++		t.Fatalf("validation wrote into provided cache root: entries=%v err=%v", entries, err)
++	}
++	if geodata.GeodataMode() != beforeGeoMode || geodata.LoaderName() != beforeLoader || resource.ETag() != beforeETag {
++		t.Fatalf("validation mutated runtime globals: geoMode %v->%v loader %q->%q etag %v->%v",
++			beforeGeoMode, geodata.GeodataMode(), beforeLoader, geodata.LoaderName(), beforeETag, resource.ETag())
++	}
++	if C.Path.ProviderCacheNamespace() != "" {
++		t.Fatalf("validation leaked provider namespace %q", C.Path.ProviderCacheNamespace())
++	}
++	if cfg.General.Mode != T.Rule && cfg.General.Mode != T.Global {
++		t.Fatalf("unexpected mode: %v", cfg.General.Mode)
++	}
++
++	// Structural errors still fail validation, without touching files.
++	if _, err := config.ParseWithOptions([]byte("proxy-groups:\n  - name: broken\n    type: select\n    proxies: [missing]\n"), config.ParseOptions{
++		ProviderNamespace: "validation-invalid",
++		ProviderCacheRoot: validationRoot,
++		Validation:        true,
++	}); err == nil {
++		t.Fatal("invalid config passed validation")
++	}
++	if entries, err := os.ReadDir(validationRoot); err != nil || len(entries) != 0 {
++		t.Fatalf("invalid validation wrote into cache root: entries=%v err=%v", entries, err)
++	}
++}
++
++func TestProviderGuardedUpdateStopsStaleCacheAndPublication(t *testing.T) {
++	home := setupIsolatedHome(t)
++	started := make(chan struct{}, 1)
++	release := make(chan struct{})
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		select {
++		case started <- struct{}{}:
++		default:
++		}
++		<-release
++		_, _ = w.Write([]byte("proxies:\n  - name: guarded-s1\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n"))
++	}))
++	defer server.Close()
++
++	cfg, err := config.ParseWithOptions([]byte(fmt.Sprintf("mixed-port: 0\nmode: rule\nproxy-providers:\n  airport:\n    type: http\n    url: %s/proxy\n    path: profiles/index.json\n    interval: 3600\nrules:\n  - MATCH,DIRECT\n", server.URL)),
++		config.ParseOptions{ProviderNamespace: "profile-a"})
++	if err != nil {
++		t.Fatalf("parse guarded provider config: %v", err)
++	}
++	provider := cfg.Providers["airport"]
++	guarded, ok := provider.(interface{ UpdateGuarded(func() bool) error })
++	if !ok {
++		t.Fatal("ProxySetProvider does not expose UpdateGuarded")
++	}
++	cacheRoot := filepath.Join(home, C.ProviderCacheDirName)
++	expectedCache, err := C.BuildProviderCachePath(cacheRoot, C.ProviderCacheKindProxy, "profile-a", "airport", server.URL+"/proxy")
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	var active atomic.Bool
++	active.Store(true)
++	updateDone := make(chan error, 1)
++	go func() {
++		updateDone <- guarded.UpdateGuarded(func() bool { return active.Load() })
++	}()
++	<-started
++	// 模拟网络读取期间配置切换：守卫失效后，响应不得写入缓存或发布到 provider。
++	active.Store(false)
++	close(release)
++	updateErr := <-updateDone
++	if !errors.Is(updateErr, resource.ErrUpdateSuperseded) {
++		t.Fatalf("guarded update error = %v, want ErrUpdateSuperseded", updateErr)
++	}
++	if _, err := os.Lstat(expectedCache); !os.IsNotExist(err) {
++		t.Fatalf("stale guarded update wrote provider cache: %v", err)
++	}
++	if provider.Count() != 0 {
++		t.Fatalf("stale guarded update published proxies: count=%d", provider.Count())
++	}
++
++	// 当前配置下正常刷新仍可写缓存并加载节点。
++	if err := provider.Update(); err != nil {
++		t.Fatalf("normal provider update after guard release: %v", err)
++	}
++	if provider.Count() != 1 {
++		t.Fatalf("normal update did not publish proxy: count=%d", provider.Count())
++	}
++	if !strings.Contains(readTestFile(t, expectedCache), "guarded-s1") {
++		t.Fatal("normal update did not write provider cache")
++	}
++}
+diff --git a/constant/provider_cache.go b/constant/provider_cache.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e463aa229b58d92a8190add2d5363b5d0e3815a
+--- /dev/null
++++ b/constant/provider_cache.go
+@@ -0,0 +1,450 @@
++package constant
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++)
++
++const (
++	ProviderCacheDirName       = "provider-cache"
++	ProviderCacheKindProxy     = "proxies"
++	ProviderCacheKindRule      = "rules"
++	providerCacheNamespaceMax  = 512
++	providerCacheHashDomainNS  = "clashh-provider-cache-namespace-v1"
++	providerCacheHashDomainKey = "clashh-provider-cache-key-v1"
++	providerCacheHashDomainURL = "clashh-provider-cache-url-v1"
++)
++
++var providerCacheScope struct {
++	sync.RWMutex
++	namespace    string
++	rootOverride string
++}
++
++// ProviderCacheNamespaceValid reports whether namespace is an explicit, path-safe
++// config/profile namespace. Empty or invalid values use the shared legacy bucket.
++func ProviderCacheNamespaceValid(namespace string) bool {
++	if namespace == "" || len(namespace) > providerCacheNamespaceMax || namespace == "." || namespace == ".." {
++		return false
++	}
++	for i := 0; i < len(namespace); i++ {
++		c := namespace[i]
++		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
++			continue
++		}
++		return false
++	}
++	return true
++}
++
++func providerCacheDigest(domain, value string) string {
++	h := sha256.New()
++	_, _ = h.Write([]byte(domain))
++	_, _ = h.Write([]byte{0})
++	_, _ = h.Write([]byte(value))
++	return hex.EncodeToString(h.Sum(nil))
++}
++
++// ProviderCacheNamespaceHash separates explicit profile namespaces from the
++// legacy fallback bucket, including a real profile literally named "legacy".
++func ProviderCacheNamespaceHash(namespace string) string {
++	tag := "legacy:"
++	if ProviderCacheNamespaceValid(namespace) {
++		tag = "profile:" + namespace
++	}
++	return providerCacheDigest(providerCacheHashDomainNS, tag)
++}
++
++func ProviderCacheNameHash(name string) string {
++	return providerCacheDigest(providerCacheHashDomainKey, name)
++}
++
++func ProviderCacheURLHash(rawURL string) string {
++	return providerCacheDigest(providerCacheHashDomainURL, rawURL)
++}
++
++func normalizeProviderCacheKind(kind string) (string, bool) {
++	switch kind {
++	case ProviderCacheKindProxy, ProviderCacheKindRule:
++		return kind, true
++	default:
++		return "", false
++	}
++}
++
++// BuildProviderCachePath derives a fully kernel-owned cache path under root:
++// <root>/<kind>/<namespace-hash>/<name-hash>/<url-hash>.yaml.
++// Subscription-provided paths never participate in this derivation.
++func BuildProviderCachePath(root, kind, namespace, name, rawURL string) (string, error) {
++	root = strings.TrimSpace(root)
++	if root == "" || !filepath.IsAbs(root) {
++		return "", errors.New("provider cache root must be an absolute path")
++	}
++	normalizedKind, ok := normalizeProviderCacheKind(kind)
++	if !ok {
++		return "", errors.New("invalid provider cache kind")
++	}
++	cleanRoot := filepath.Clean(root)
++	path := filepath.Join(cleanRoot, normalizedKind, ProviderCacheNamespaceHash(namespace), ProviderCacheNameHash(name), ProviderCacheURLHash(rawURL)+".yaml")
++	rel, err := filepath.Rel(cleanRoot, path)
++	if err != nil || !filepath.IsLocal(rel) {
++		return "", errors.New("provider cache path escapes provider cache root")
++	}
++	return path, nil
++}
++
++// SetProviderCacheScope installs the parse-scoped provider namespace and optional
++// cache root override, returning a function that restores the previous scope.
++func SetProviderCacheScope(namespace, rootOverride string) func() {
++	normalizedRoot := ""
++	if trimmed := strings.TrimSpace(rootOverride); trimmed != "" {
++		if abs, err := filepath.Abs(trimmed); err == nil {
++			normalizedRoot = filepath.Clean(abs)
++		}
++	}
++	providerCacheScope.Lock()
++	previousNamespace := providerCacheScope.namespace
++	previousRoot := providerCacheScope.rootOverride
++	providerCacheScope.namespace = namespace
++	providerCacheScope.rootOverride = normalizedRoot
++	providerCacheScope.Unlock()
++	return func() {
++		providerCacheScope.Lock()
++		providerCacheScope.namespace = previousNamespace
++		providerCacheScope.rootOverride = previousRoot
++		providerCacheScope.Unlock()
++	}
++}
++
++func (p *path) ProviderCacheNamespace() string {
++	providerCacheScope.RLock()
++	defer providerCacheScope.RUnlock()
++	return providerCacheScope.namespace
++}
++
++func (p *path) ProviderCacheRoot() string {
++	providerCacheScope.RLock()
++	override := providerCacheScope.rootOverride
++	providerCacheScope.RUnlock()
++	if override != "" {
++		return override
++	}
++	home := strings.TrimSpace(p.HomeDir())
++	if home == "" {
++		return ""
++	}
++	if abs, err := filepath.Abs(home); err == nil {
++		home = abs
++	}
++	return filepath.Join(filepath.Clean(home), ProviderCacheDirName)
++}
++
++func (p *path) ProviderCachePath(kind, name, rawURL string) string {
++	path, err := BuildProviderCachePath(p.ProviderCacheRoot(), kind, p.ProviderCacheNamespace(), name, rawURL)
++	if err != nil {
++		return ""
++	}
++	return path
++}
++
++func protectedProviderRelativePath(rel string) bool {
++	rel = filepath.ToSlash(rel)
++	parts := strings.Split(rel, "/")
++	if len(parts) == 0 || parts[0] == "" {
++		return true
++	}
++	first := parts[0]
++	if strings.HasPrefix(first, ".") {
++		return true
++	}
++	switch strings.ToLower(first) {
++	case "profiles", "provider-cache", "geo", "desktop-drafts":
++		return true
++	}
++	if len(parts) > 1 {
++		return false
++	}
++	lower := strings.ToLower(first)
++	for _, prefix := range []string{
++		"config.yaml",
++		"cache.db",
++		"desktop_traffic_ledger",
++	} {
++		if strings.HasPrefix(lower, prefix) {
++			return true
++		}
++	}
++	switch lower {
++	case "vpn_session.json", "traffic_sessions.json", "traffic_monthly.json",
++		"country.mmdb", "geoip.db", "geoip.metadb", "geoip.dat", "geosite.dat",
++		"asn.mmdb", "bundlemrs.7z":
++		return true
++	}
++	return false
++}
++
++// IsSafeLocalProviderPath reports whether a legacy file provider path is a
++// plain relative file confined to homeDir and outside protected app data.
++// It rejects absolute paths, traversal segments, protected directories/files,
++// and paths touching any symlink component. Existing IsSafePath behavior is
++// intentionally left unchanged for non-provider callers.
++func (p *path) IsSafeLocalProviderPath(candidate string) bool {
++	if candidate == "" || strings.ContainsRune(candidate, 0) {
++		return false
++	}
++	if filepath.IsAbs(candidate) || filepath.VolumeName(candidate) != "" {
++		return false
++	}
++	slashPath := filepath.ToSlash(candidate)
++	for _, segment := range strings.Split(slashPath, "/") {
++		if segment == ".." {
++			return false
++		}
++	}
++	rel := filepath.Clean(candidate)
++	if rel == "." || !filepath.IsLocal(rel) {
++		return false
++	}
++	slashRel := filepath.ToSlash(rel)
++	if protectedProviderRelativePath(slashRel) {
++		return false
++	}
++	home := strings.TrimSpace(p.HomeDir())
++	if home == "" {
++		return false
++	}
++	homeAbs, err := filepath.Abs(filepath.Clean(home))
++	if err != nil {
++		return false
++	}
++	homeReal, err := filepath.EvalSymlinks(homeAbs)
++	if err != nil {
++		return false
++	}
++	target := filepath.Join(homeReal, filepath.FromSlash(slashRel))
++	relReal, err := filepath.Rel(homeReal, target)
++	if err != nil || !filepath.IsLocal(relReal) || protectedProviderRelativePath(filepath.ToSlash(relReal)) {
++		return false
++	}
++
++	parts := strings.Split(slashRel, "/")
++	current := homeReal
++	for i, part := range parts {
++		current = filepath.Join(current, part)
++		info, err := os.Lstat(current)
++		if err != nil {
++			if os.IsNotExist(err) {
++				break
++			}
++			return false
++		}
++		if info.Mode()&os.ModeSymlink != 0 {
++			return false
++		}
++		if i < len(parts)-1 {
++			if !info.IsDir() {
++				return false
++			}
++			continue
++		}
++		if !info.Mode().IsRegular() {
++			return false
++		}
++	}
++
++	if configPath := strings.TrimSpace(p.Config()); configPath != "" {
++		if !filepath.IsAbs(configPath) {
++			configPath = filepath.Join(homeAbs, configPath)
++		}
++		configPath = filepath.Clean(configPath)
++		if configPath == target {
++			return false
++		}
++		if configReal, err := filepath.EvalSymlinks(configPath); err == nil && configReal == target {
++			return false
++		}
++	}
++	return true
++}
++
++// openRealProviderCacheRoot opens an existing provider-cache root only when
++// the root itself is a real directory, not a symlink. Resolution happens on
++// the parent path only for callers that need to create the root; cleanup and
++// validation operate on this verified directory through os.Root confinement.
++func openRealProviderCacheRoot(root string) (*os.Root, bool, error) {
++	cleanRoot := strings.TrimSpace(root)
++	if cleanRoot == "" || !filepath.IsAbs(cleanRoot) {
++		return nil, false, errors.New("provider cache root must be an absolute path")
++	}
++	cleanRoot = filepath.Clean(cleanRoot)
++	info, err := os.Lstat(cleanRoot)
++	if os.IsNotExist(err) {
++		return nil, false, nil
++	}
++	if err != nil {
++		return nil, false, err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
++		return nil, false, errors.New("provider cache root must be a real directory")
++	}
++	resolved, err := filepath.EvalSymlinks(cleanRoot)
++	if err != nil {
++		return nil, false, err
++	}
++	resolvedInfo, err := os.Lstat(resolved)
++	if err != nil || resolvedInfo.Mode()&os.ModeSymlink != 0 || !resolvedInfo.IsDir() {
++		return nil, false, errors.New("provider cache root must be a real directory")
++	}
++	r, err := os.OpenRoot(resolved)
++	if err != nil {
++		return nil, false, err
++	}
++	return r, true, nil
++}
++
++func validateCleanupDirectoryChain(root *os.Root, rel string) (bool, error) {
++	parts := strings.Split(rel, "/")
++	for i := range parts {
++		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
++			return false, errors.New("invalid provider cache cleanup path")
++		}
++		prefix := strings.Join(parts[:i+1], "/")
++		info, err := root.Lstat(prefix)
++		if os.IsNotExist(err) {
++			return false, nil
++		}
++		if err != nil {
++			return false, err
++		}
++		if info.Mode()&os.ModeSymlink != 0 {
++			return false, errors.New("refusing to clean provider cache through symlink")
++		}
++		if i < len(parts)-1 && !info.IsDir() {
++			return false, errors.New("provider cache cleanup parent is not a directory")
++		}
++		if i == len(parts)-1 && !info.IsDir() {
++			return false, errors.New("provider cache cleanup target is not a directory")
++		}
++	}
++	return true, nil
++}
++
++// CleanupProviderCacheProfile removes only the generated cache directories
++// for one explicit profile namespace (both proxy and rule providers). Empty
++// or invalid legacy namespaces are refused because their ownership is shared
++// with fallback callers. Symlinks and non-directory targets are never followed.
++func CleanupProviderCacheProfile(root, namespace string) error {
++	if !ProviderCacheNamespaceValid(namespace) {
++		return errors.New("invalid provider namespace")
++	}
++	r, exists, err := openRealProviderCacheRoot(root)
++	if err != nil {
++		return err
++	}
++	if !exists {
++		return nil
++	}
++	defer r.Close()
++	nsHash := ProviderCacheNamespaceHash(namespace)
++	for _, kind := range []string{ProviderCacheKindProxy, ProviderCacheKindRule} {
++		rel := kind + "/" + nsHash
++		present, err := validateCleanupDirectoryChain(r, rel)
++		if err != nil {
++			return err
++		}
++		if present {
++			if err := r.RemoveAll(rel); err != nil {
++				return err
++			}
++		}
++	}
++	return nil
++}
++
++// CleanupProviderCacheProvider removes only the generated cache directory for
++// one explicit profile namespace, provider kind and provider name.
++func CleanupProviderCacheProvider(root, kind, namespace, name string) error {
++	if _, ok := normalizeProviderCacheKind(kind); !ok {
++		return errors.New("invalid provider cache kind")
++	}
++	if !ProviderCacheNamespaceValid(namespace) {
++		return errors.New("invalid provider namespace")
++	}
++	if name == "" {
++		return errors.New("provider name required")
++	}
++	r, exists, err := openRealProviderCacheRoot(root)
++	if err != nil {
++		return err
++	}
++	if !exists {
++		return nil
++	}
++	defer r.Close()
++	rel := kind + "/" + ProviderCacheNamespaceHash(namespace) + "/" + ProviderCacheNameHash(name)
++	present, err := validateCleanupDirectoryChain(r, rel)
++	if err != nil {
++		return err
++	}
++	if !present {
++		return nil
++	}
++	return r.RemoveAll(rel)
++}
++
++// CreateProviderValidationRoot creates an isolated temporary root for one
++// validation run. It prefers the system temp directory; when that is not
++// available (for example on a minimal device sandbox), it falls back to a
++// freshly-created directory under <home>/provider-cache/validation.
++func CreateProviderValidationRoot(home string) (string, error) {
++	if dir, err := os.MkdirTemp("", "clashh-validation-*"); err == nil {
++		return dir, nil
++	}
++	home = strings.TrimSpace(home)
++	if home == "" {
++		return "", errors.New("validation temp directory unavailable")
++	}
++	homeAbs, err := filepath.Abs(filepath.Clean(home))
++	if err != nil {
++		return "", err
++	}
++	homeResolved, err := filepath.EvalSymlinks(homeAbs)
++	if err != nil {
++		return "", err
++	}
++	homeInfo, err := os.Lstat(homeResolved)
++	if err != nil || homeInfo.Mode()&os.ModeSymlink != 0 || !homeInfo.IsDir() {
++		return "", errors.New("home directory must be a real directory")
++	}
++	cacheRoot := filepath.Join(homeResolved, ProviderCacheDirName)
++	if err := ensureRealDirectory(cacheRoot); err != nil {
++		return "", err
++	}
++	validationParent := filepath.Join(cacheRoot, "validation")
++	if err := ensureRealDirectory(validationParent); err != nil {
++		return "", err
++	}
++	return os.MkdirTemp(validationParent, "run-*")
++}
++
++func ensureRealDirectory(path string) error {
++	info, err := os.Lstat(path)
++	if os.IsNotExist(err) {
++		if err := os.Mkdir(path, 0o755); err != nil {
++			return err
++		}
++		info, err = os.Lstat(path)
++	}
++	if err != nil {
++		return err
++	}
++	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
++		return errors.New("provider cache directory must be a real directory")
++	}
++	return nil
++}
+diff --git a/constant/provider_cache_test.go b/constant/provider_cache_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5730de6c024159eeb607e1acf843c32850cfc11f
+--- /dev/null
++++ b/constant/provider_cache_test.go
+@@ -0,0 +1,279 @@
++package constant
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestBuildProviderCachePathIsolation(t *testing.T) {
++	root := t.TempDir()
++	path := func(kind, ns, name, rawURL string) string {
++		t.Helper()
++		p, err := BuildProviderCachePath(root, kind, ns, name, rawURL)
++		if err != nil {
++			t.Fatalf("BuildProviderCachePath(%q,%q,%q,%q): %v", kind, ns, name, rawURL, err)
++		}
++		rel, err := filepath.Rel(root, p)
++		if err != nil || !filepath.IsLocal(rel) {
++			t.Fatalf("path %q escapes root %q: %v", p, root, err)
++		}
++		if !strings.HasSuffix(p, ".yaml") {
++			t.Fatalf("path %q lacks yaml suffix", p)
++		}
++		return p
++	}
++
++	base := path(ProviderCacheKindProxy, "profile-a", "airport", "https://example.com/sub?a=1")
++	if again := path(ProviderCacheKindProxy, "profile-a", "airport", "https://example.com/sub?a=1"); again != base {
++		t.Fatalf("not deterministic: %q vs %q", base, again)
++	}
++	if other := path(ProviderCacheKindProxy, "profile-b", "airport", "https://example.com/sub?a=1"); other == base {
++		t.Fatal("different profile namespaces collided")
++	}
++	if other := path(ProviderCacheKindRule, "profile-a", "airport", "https://example.com/sub?a=1"); other == base {
++		t.Fatal("proxy and rule provider caches collided")
++	}
++	if other := path(ProviderCacheKindProxy, "profile-a", "airport-2", "https://example.com/sub?a=1"); other == base {
++		t.Fatal("different provider names collided")
++	}
++	if other := path(ProviderCacheKindProxy, "profile-a", "airport", "https://example.com/sub?a=2"); other == base {
++		t.Fatal("URL change did not change cache path")
++	}
++	legacy := path(ProviderCacheKindProxy, "", "airport", "https://example.com/sub?a=1")
++	explicitLegacy := path(ProviderCacheKindProxy, "legacy", "airport", "https://example.com/sub?a=1")
++	if legacy == explicitLegacy {
++		t.Fatal("fallback legacy namespace collided with explicit profile named legacy")
++	}
++	for _, invalid := range []string{"../evil", "a/b", "..", ".", "space name", "x\\y"} {
++		got := path(ProviderCacheKindProxy, invalid, "airport", "https://example.com/sub?a=1")
++		if got != legacy {
++			t.Fatalf("invalid namespace %q did not fall back to isolated legacy bucket: %q", invalid, got)
++		}
++	}
++	if h := ProviderCacheNamespaceHash("../evil"); h != ProviderCacheNamespaceHash("") {
++		t.Fatal("invalid namespace hash differs from legacy hash")
++	}
++	// Names and URLs are hashed, never interpolated as path components.
++	evil := path(ProviderCacheKindProxy, "p", "../../profiles", "../../config.yaml")
++	if strings.Contains(evil, "profiles") || strings.Contains(evil, "config.yaml") {
++		t.Fatalf("unsafe path component leaked into generated path: %q", evil)
++	}
++	if _, err := BuildProviderCachePath("relative/root", ProviderCacheKindProxy, "p", "n", "u"); err == nil {
++		t.Fatal("relative cache root accepted")
++	}
++	if _, err := BuildProviderCachePath(root, "files", "p", "n", "u"); err == nil {
++		t.Fatal("unknown provider kind accepted")
++	}
++}
++
++func TestProviderCacheScopeAndRoot(t *testing.T) {
++	oldHome := Path.HomeDir()
++	oldConfig := Path.Config()
++	defer func() {
++		Path.homeDir = oldHome
++		Path.configFile = oldConfig
++	}()
++	home := t.TempDir()
++	SetHomeDir(home)
++	SetConfig(filepath.Join(home, "config.yaml"))
++	if got := Path.ProviderCacheRoot(); got != filepath.Join(home, ProviderCacheDirName) {
++		t.Fatalf("default cache root = %q", got)
++	}
++	restore := SetProviderCacheScope("profile-a", "/tmp/override-cache")
++	if got := Path.ProviderCacheNamespace(); got != "profile-a" {
++		t.Fatalf("namespace = %q", got)
++	}
++	if got := Path.ProviderCacheRoot(); got != "/tmp/override-cache" {
++		t.Fatalf("override root = %q", got)
++	}
++	restore()
++	if got := Path.ProviderCacheNamespace(); got != "" {
++		t.Fatalf("namespace not restored: %q", got)
++	}
++	if got := Path.ProviderCacheRoot(); got != filepath.Join(home, ProviderCacheDirName) {
++		t.Fatalf("root not restored: %q", got)
++	}
++}
++
++func TestIsSafeLocalProviderPath(t *testing.T) {
++	oldHome := Path.HomeDir()
++	oldConfig := Path.Config()
++	defer func() {
++		Path.homeDir = oldHome
++		Path.configFile = oldConfig
++	}()
++	home := t.TempDir()
++	outside := t.TempDir()
++	SetHomeDir(home)
++	SetConfig(filepath.Join(home, "config.yaml"))
++
++	write := func(path, data string) {
++		t.Helper()
++		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	write(filepath.Join(home, "fixture.yaml"), "payload: []\n")
++	write(filepath.Join(home, "sub", "nested.yaml"), "payload: []\n")
++	write(filepath.Join(home, "profiles", "index.json"), "{}")
++	write(filepath.Join(home, "config.yaml"), "port: 0\n")
++	write(filepath.Join(home, "cache.db"), "db")
++	write(filepath.Join(home, ".cache", "x.yaml"), "x")
++	write(filepath.Join(home, "geo", "geoip.dat"), "x")
++	write(filepath.Join(home, "provider-cache", "x.yaml"), "x")
++	write(filepath.Join(outside, "secret.yaml"), "secret")
++	if err := os.Symlink(filepath.Join(outside, "secret.yaml"), filepath.Join(home, "escape.yaml")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(outside, filepath.Join(home, "escapedir")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(filepath.Join(home, "fixture.yaml"), filepath.Join(home, "inside-link.yaml")); err != nil {
++		t.Fatal(err)
++	}
++
++	for _, valid := range []string{"fixture.yaml", "./fixture.yaml", "sub/nested.yaml", "fresh.yaml", "newdir/fresh.yaml"} {
++		if !Path.IsSafeLocalProviderPath(valid) {
++			t.Errorf("expected safe legacy path %q", valid)
++		}
++	}
++	for _, invalid := range []string{
++		"", ".", "..", "../fixture.yaml", "sub/../fixture.yaml", "/etc/passwd",
++		filepath.Join(home, "fixture.yaml"), filepath.Join(outside, "secret.yaml"),
++		"profiles/index.json", "./profiles/index.json", "profiles/other.yaml",
++		"provider-cache/x.yaml", "geo/geoip.dat", ".cache/x.yaml", ".hidden",
++		"config.yaml", "config.yaml.bak", "cache.db", "cache.db-wal",
++		"desktop_traffic_ledger.json", "vpn_session.json", "traffic_sessions.json",
++		"traffic_monthly.json", "country.mmdb", "geoip.db", "geoip.metadb",
++		"geoip.dat", "geosite.dat", "asn.mmdb", "bundlemrs.7z",
++		"escape.yaml", "escapedir/secret.yaml", "inside-link.yaml", "fixture.yaml/child",
++		"dir\x00name",
++	} {
++		if Path.IsSafeLocalProviderPath(invalid) {
++			t.Errorf("expected unsafe legacy path %q", invalid)
++		}
++	}
++	// Existing IsSafePath behavior for non-provider callers stays compatible.
++	if !Path.IsSafePath(filepath.Join(home, "profiles", "index.json")) {
++		t.Fatal("IsSafePath compatibility changed")
++	}
++	if Path.IsSafePath(filepath.Join(outside, "secret.yaml")) {
++		t.Fatal("IsSafePath accepted an outside path")
++	}
++}
++
++func TestCleanupProviderCacheScopedAndSymlinkSafe(t *testing.T) {
++	root := filepath.Join(t.TempDir(), ProviderCacheDirName)
++	writeCache := func(kind, ns, name, rawURL, data string) string {
++		t.Helper()
++		p, err := BuildProviderCachePath(root, kind, ns, name, rawURL)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		return p
++	}
++	aProxyAirport := writeCache(ProviderCacheKindProxy, "profile-a", "airport", "https://a/1", "a")
++	aProxyOther := writeCache(ProviderCacheKindProxy, "profile-a", "other", "https://a/2", "a")
++	aRuleAirport := writeCache(ProviderCacheKindRule, "profile-a", "airport", "https://a/1", "a")
++	bProxy := writeCache(ProviderCacheKindProxy, "profile-b", "airport", "https://b/1", "b")
++	legacyProxy := writeCache(ProviderCacheKindProxy, "", "airport", "https://l/1", "l")
++	unknown := filepath.Join(root, "unowned.txt")
++	if err := os.WriteFile(unknown, []byte("keep"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++
++	if err := CleanupProviderCacheProvider(root, ProviderCacheKindProxy, "profile-a", "airport"); err != nil {
++		t.Fatal(err)
++	}
++	for _, gone := range []string{aProxyAirport} {
++		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
++			t.Fatalf("expected %q removed, err=%v", gone, err)
++		}
++	}
++	for _, kept := range []string{aProxyOther, aRuleAirport, bProxy, legacyProxy, unknown} {
++		if _, err := os.Lstat(kept); err != nil {
++			t.Fatalf("cleanup touched unrelated file %q: %v", kept, err)
++		}
++	}
++	if err := CleanupProviderCacheProfile(root, "profile-a"); err != nil {
++		t.Fatal(err)
++	}
++	for _, gone := range []string{aProxyOther, aRuleAirport} {
++		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
++			t.Fatalf("expected %q removed, err=%v", gone, err)
++		}
++	}
++	for _, kept := range []string{bProxy, legacyProxy, unknown} {
++		if _, err := os.Lstat(kept); err != nil {
++			t.Fatalf("profile cleanup touched unrelated file %q: %v", kept, err)
++		}
++	}
++	for _, bad := range []string{"", "..", "profile/../x"} {
++		if err := CleanupProviderCacheProfile(root, bad); err == nil {
++			t.Fatalf("cleanup accepted legacy/invalid namespace %q", bad)
++		}
++	}
++	// A real profile literally named "legacy" is isolated from the fallback
++	// bucket by a domain-separated hash, so cleaning it is safe and must not
++	// touch files owned by the fallback (empty) namespace.
++	explicitLegacy := writeCache(ProviderCacheKindProxy, "legacy", "airport", "https://l/2", "legacy")
++	if err := CleanupProviderCacheProfile(root, "legacy"); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := os.Lstat(explicitLegacy); !os.IsNotExist(err) {
++		t.Fatalf("explicit legacy profile cleanup did not remove its cache: %v", err)
++	}
++	if _, err := os.Lstat(legacyProxy); err != nil {
++		t.Fatalf("explicit legacy profile cleanup removed fallback bucket: %v", err)
++	}
++	if err := CleanupProviderCacheProvider(root, "files", "profile-a", "airport"); err == nil {
++		t.Fatal("cleanup accepted invalid kind")
++	}
++	if _, err := os.Lstat(bProxy); err != nil {
++		t.Fatalf("rejected cleanup mutated other namespace: %v", err)
++	}
++
++	// A symlink inside provider-cache must never redirect cleanup outside it.
++	outside := t.TempDir()
++	sentinel := filepath.Join(outside, "sentinel.txt")
++	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	nsRel := ProviderCacheKindProxy + "/" + ProviderCacheNamespaceHash("profile-c")
++	linkPath := filepath.Join(root, filepath.FromSlash(nsRel))
++	if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(outside, linkPath); err != nil {
++		t.Fatal(err)
++	}
++	if err := CleanupProviderCacheProfile(root, "profile-c"); err == nil {
++		t.Fatal("cleanup traversed a symlink")
++	}
++	if _, err := os.Lstat(sentinel); err != nil {
++		t.Fatalf("symlink cleanup removed outside sentinel: %v", err)
++	}
++
++	// A provider-cache root that is itself a symlink is rejected outright.
++	linkRoot := filepath.Join(t.TempDir(), ProviderCacheDirName)
++	if err := os.Symlink(outside, linkRoot); err != nil {
++		t.Fatal(err)
++	}
++	if err := CleanupProviderCacheProfile(linkRoot, "profile-c"); err == nil {
++		t.Fatal("cleanup accepted a symlink provider-cache root")
++	}
++	if _, err := os.Lstat(sentinel); err != nil {
++		t.Fatalf("root symlink cleanup removed outside sentinel: %v", err)
++	}
++}
+diff --git a/rules/common/geoip.go b/rules/common/geoip.go
+index 4eacfd7ceb4edd7b63660e011b846c957d29272f..a4fc65e36d11c049d994389f1171e084a0184bf4 100644
+--- a/rules/common/geoip.go
++++ b/rules/common/geoip.go
+@@ -213,6 +213,9 @@ func NewGEOIP(country string, adapter string, isSrc, noResolveIP bool) (*GEOIP,
+ 	if country == "lan" {
+ 		return geoip, nil
+ 	}
++	if skipGeoInitForValidation.Load() {
++		return geoip, nil
++	}
+ 
+ 	if err := geodata.InitGeoIP(); err != nil {
+ 		log.Errorln("can't initial GeoIP: %s", err)
+diff --git a/rules/common/geosite.go b/rules/common/geosite.go
+index 58e0217ee020f6b96c570a00128a0f4e3853b28e..8d10b51637c71444400d581550d04d20f6c84c0d 100644
+--- a/rules/common/geosite.go
++++ b/rules/common/geosite.go
+@@ -62,16 +62,18 @@ func (gs *GEOSITE) GetRecodeSize() int {
+ }
+ 
+ func NewGEOSITE(country string, adapter string) (*GEOSITE, error) {
+-	if err := geodata.InitGeoSite(); err != nil {
+-		log.Errorln("can't initial GeoSite: %s", err)
+-		return nil, err
+-	}
+-
+ 	geoSite := &GEOSITE{
+ 		Base:    Base{},
+ 		country: country,
+ 		adapter: adapter,
+ 	}
++	if skipGeoInitForValidation.Load() {
++		return geoSite, nil
++	}
++	if err := geodata.InitGeoSite(); err != nil {
++		log.Errorln("can't initial GeoSite: %s", err)
++		return nil, err
++	}
+ 
+ 	matcher, err := geoSite.GetDomainMatcher() // test load
+ 	if err != nil {
+diff --git a/rules/common/ipasn.go b/rules/common/ipasn.go
+index 651cb7c91979ad47a394a16209e2677e1bb6560b..88d7a2addef62aab65015121a3759f27c3249d22 100644
+--- a/rules/common/ipasn.go
++++ b/rules/common/ipasn.go
+@@ -58,18 +58,22 @@ func (a *ASN) GetASN() string {
+ }
+ 
+ func NewIPASN(asn string, adapter string, isSrc, noResolveIP bool) (*ASN, error) {
+-	if err := geodata.InitASN(); err != nil {
+-		log.Errorln("can't initial ASN: %s", err)
+-		return nil, err
+-	}
+-
+-	return &ASN{
++	asnRule := &ASN{
+ 		Base:        Base{},
+ 		asn:         asn,
+ 		adapter:     adapter,
+ 		noResolveIP: noResolveIP,
+ 		isSourceIP:  isSrc,
+-	}, nil
++	}
++	if skipGeoInitForValidation.Load() {
++		return asnRule, nil
++	}
++	if err := geodata.InitASN(); err != nil {
++		log.Errorln("can't initial ASN: %s", err)
++		return nil, err
++	}
++
++	return asnRule, nil
+ }
+ 
+ var _ C.Rule = (*ASN)(nil)
+diff --git a/rules/common/validation.go b/rules/common/validation.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f36361b234b3dacb069b808b1f88d0ca582357dd
+--- /dev/null
++++ b/rules/common/validation.go
+@@ -0,0 +1,16 @@
++package common
++
++import "sync/atomic"
++
++// skipGeoInitForValidation is set only while config parsing runs in strict
++// validation mode. It keeps structural validation independent from geodata
++// files and network downloads.
++var skipGeoInitForValidation atomic.Bool
++
++// SetGeoValidationMode installs the validation flag and returns a restore func.
++func SetGeoValidationMode(enabled bool) func() {
++	previous := skipGeoInitForValidation.Swap(enabled)
++	return func() {
++		skipGeoInitForValidation.Store(previous)
++	}
++}
+diff --git a/rules/provider/parse.go b/rules/provider/parse.go
+index 3ddfab8d4614beb80e1ffb144d74c6bc11dba910..b6ebfb2835f9befd9b47d951bbccf8d525e7721c 100644
+--- a/rules/provider/parse.go
++++ b/rules/provider/parse.go
+@@ -43,20 +43,18 @@ func ParseRuleProvider(name string, mapping map[string]any, parse common.ParseRu
+ 	var vehicle P.Vehicle
+ 	switch schema.Type {
+ 	case "file":
+-		path := C.Path.Resolve(schema.Path)
+-		if !C.Path.IsSafePath(path) {
+-			return nil, C.Path.ErrNotSafePath(path)
++		if !C.Path.IsSafeLocalProviderPath(schema.Path) {
++			return nil, fmt.Errorf("provider file path is not allowed: %s", schema.Path)
+ 		}
++		path := C.Path.Resolve(schema.Path)
+ 		vehicle = resource.NewFileVehicle(path)
+ 	case "http":
+-		path := C.Path.GetPathByHash("rules", schema.URL)
+-		if schema.Path != "" {
+-			path = C.Path.Resolve(schema.Path)
+-			if !C.Path.IsSafePath(path) {
+-				return nil, C.Path.ErrNotSafePath(path)
+-			}
++		// HTTP rule provider cache paths are kernel-owned; ignore schema.Path.
++		path := C.Path.ProviderCachePath(C.ProviderCacheKindRule, name, schema.URL)
++		if path == "" {
++			return nil, fmt.Errorf("provider cache path unavailable")
+ 		}
+-		vehicle = resource.NewHTTPVehicle(schema.URL, path, schema.Proxy, schema.Header, resource.DefaultHttpTimeout, schema.SizeLimit)
++		vehicle = resource.NewProviderHTTPVehicle(schema.URL, path, C.Path.ProviderCacheRoot(), schema.Proxy, schema.Header, resource.DefaultHttpTimeout, schema.SizeLimit)
+ 	case "inline":
+ 		return NewInlineProvider(name, behavior, schema.Payload, parse), nil
+ 	default:
+diff --git a/rules/provider/provider.go b/rules/provider/provider.go
+index 2e7829ae71af03449f6ec134157402deff914aac..3ba463ff183a8d3335d36a06922161c74ba260f9 100644
+--- a/rules/provider/provider.go
++++ b/rules/provider/provider.go
+@@ -104,6 +104,11 @@ func (rp *ruleSetProvider) Update() error {
+ 	return err
+ }
+ 
++func (rp *ruleSetProvider) UpdateGuarded(guard func() bool) error {
++	_, _, err := rp.Fetcher.UpdateGuarded(guard)
++	return err
++}
++
+ func (rp *ruleSetProvider) MarshalJSON() ([]byte, error) {
+ 	return json.Marshal(
+ 		providerForApi{

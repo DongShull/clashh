@@ -1,8 +1,9 @@
+import { externalImportInbox } from '../service/ExternalImport';
 // 顶层滚动内容与原生沉浸光感 Dock 分层；进入任何子页时只保留该子页。
 
 import { DividerMode, HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
-import { PAGE_FADE_MS } from '../common/PageTransition';
+import { PAGE_FADE_MS, TAB_FADE_MS } from '../common/PageTransition';
 import { HomePage } from './HomePage';
 import { ConfigurationPage } from './ConfigurationPage';
 import { MorePage } from './MorePage';
@@ -48,7 +49,11 @@ struct Index {
   private dockMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   private dockMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
 
+  @StorageProp('ClashH.externalImportEpoch') @Watch('onExternalImport') private importEpoch: number = 0;
+  private onExternalImport(): void { if (externalImportInbox.hasPending()) this.switchTab(TAB_CONFIG); }
+
   aboutToAppear(): void {
+    this.onExternalImport();
     try {
       const materials = hdsMaterial.getSystemMaterialTypes();
       if (materials.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
@@ -126,7 +131,7 @@ struct Index {
     this.outgoingIndex = this.currentIndex;
     this.currentIndex = index;
     this.getUIContext().animateTo({
-      duration: PAGE_FADE_MS, curve: Curve.EaseInOut,
+      duration: TAB_FADE_MS, curve: Curve.EaseInOut,
       onFinish: () => {
         if (epoch === this.switchEpoch) this.outgoingIndex = -1;
       }
@@ -231,7 +236,7 @@ struct Index {
     Column({ space: 8 }) {
       Row({ space: 10 }) {
         Image($r('app.media.clashh_logo')).width(32).height(32).objectFit(ImageFit.Contain)
-        Text('ClashH').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+        Text('ClashBorbo').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
       }.height(56).width('100%').padding({ left: 8 })
       this.DesktopNavItem(TAB_HOME, $r('sys.symbol.house_fill'), $r('app.string.tab_home'), 'tab_home')
       this.DesktopNavItem(TAB_CONFIG, $r('sys.symbol.doc_text_fill'), $r('app.string.tab_config'), 'tab_config')

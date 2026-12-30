@@ -11,15 +11,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"os"
 	"runtime"
 	"sync"
 	"time"
 
-	"github.com/metacubex/mihomo/adapter/outboundgroup"
-	"github.com/metacubex/mihomo/component/profile/cachefile"
-	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
@@ -45,73 +41,16 @@ func handleInitClash(homeDirStr string) bool {
 	return true
 }
 
-// handleValidateConfig：校验配置
-func handleValidateConfig(bytes []byte) string {
-	_, err := config.Parse(bytes)
-	return validateConfigResult(err)
-}
-
-// handleUpdateConfig：更新配置并重载内核
-func handleUpdateConfig(bytes []byte) string {
-	var params GenerateConfigParams
-	if err := json.Unmarshal(bytes, &params); err != nil {
-		return updateConfigResult(err)
-	}
-
-	raw, err := decodeRuntimeRawConfig(params.Config)
-	if err != nil {
-		return updateConfigResult(err)
-	}
-	sanitizeRuntimeRawConfig(&raw)
-
-	// Apply this profile's explicit choices independently of the optional global cache.
-	if err := applyConfigWithSelections(&raw, params.Params.SelectedMap); err != nil {
-		return updateConfigResult(err)
-	}
-	if params.ProfileId != "" {
-		state.CurrentState.CurrentProfileName = params.ProfileId
-	}
-	return updateConfigResult(nil)
-}
-
-// sanitizeRuntimeRawConfig：订阅/调用方不能决定宿主机的监听面。
-// ArkTS loadProfile 已做同样清洗；这里是无条件兜底，避免其他 RPC 入口绕过。
-func sanitizeRuntimeRawConfig(raw *config.RawConfig) {
-	raw.AllowLan = false
-	raw.BindAddress = "127.0.0.1"
-	// 显式空列表会让入站过滤器拒绝所有来源（包括本机回环），nil 则回退内核默认值。
-	// 宿主永远只监听回环，这里显式仅允许回环，既不继承订阅名单也不放开 LAN。
-	raw.LanAllowedIPs = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}
-	raw.LanDisAllowedIPs = nil
-	raw.Port = 0
-	raw.SocksPort = 0
-	raw.RedirPort = 0
-	raw.TProxyPort = 0
-	if raw.MixedPort < 1024 || raw.MixedPort > 65535 {
-		raw.MixedPort = 7890
-	}
-	raw.Listeners = nil
-	raw.Tunnels = nil
-	raw.ShadowSocksConfig = ""
-	raw.VmessConfig = ""
-	raw.TuicServer = config.RawTuicServer{}
-	raw.Authentication = nil
-	raw.SkipAuthPrefixes = nil
-	// TUN 的 53 端口由内核在进程内劫持；这里不再额外开 DNS 监听端口。
-	raw.DNS.Listen = ""
-	raw.Tun.Enable = true
-	raw.Tun.AutoRoute = false
-	raw.Tun.AutoDetectInterface = false
-	raw.Tun.Stack = C.TunGvisor
-	raw.Tun.DNSHijack = []string{"any:53", "tcp://any:53"}
-}
-
 // handleShutdown：关闭内核
 func handleShutdown() bool {
+	applyLock.Lock()
+	defer applyLock.Unlock()
 	handleStopListener()
 	StopTun()
 	handleStopLog()
 	executor.Shutdown()
+	// 停止后不再有“当前生效配置”，清空身份并拒绝旧 token 的写操作；token 序号保持递增不复用。
+	activeRuntimeIdentity.clear()
 	isInit = false
 	return true
 }
@@ -241,48 +180,13 @@ func handleGetProxies() string {
 	// adapter.Proxy 自带 MarshalJSON，可完整输出代理组的 now/all、节点历史与能力信息。
 	proxies, providers := tunnel.Proxies(), tunnel.Providers()
 	ambiguous, scoped := proxyIdentitySnapshot(proxies, providers)
-	data, _ := json.Marshal(map[string]any{
-		"proxies":             allProxiesWithProviders(proxies, providers),
-		"mode":                tunnel.Mode().String(),
-		"ambiguousProxyNames": ambiguous,
-		"scopedProxies":       scoped,
-	})
+	payload := identityFields()
+	payload["proxies"] = allProxiesWithProviders(proxies, providers)
+	payload["mode"] = tunnel.Mode().String()
+	payload["ambiguousProxyNames"] = ambiguous
+	payload["scopedProxies"] = scoped
+	data, _ := json.Marshal(payload)
 	return string(data)
-}
-
-// handleChangeProxy：切换代理节点。
-// 成功必须返回空字符串、失败返回错误文本：App 以“返回值非空”判定失败。
-func handleChangeProxy(data string, fn func(string)) {
-	var params ChangeProxyParams
-	if err := json.Unmarshal([]byte(data), &params); err != nil ||
-		params.GroupName == nil || params.ProxyName == nil {
-		fn(changeProxyError("参数错误"))
-		return
-	}
-	applyLock.Lock()
-	defer applyLock.Unlock()
-	proxy := tunnel.Proxies()[*params.GroupName]
-	if proxy == nil {
-		fn(changeProxyError("代理组不存在: " + *params.GroupName))
-		return
-	}
-	selector, ok := proxy.Adapter().(outboundgroup.SelectAble)
-	if !ok {
-		fn(changeProxyError("不是可切换的代理组: " + *params.GroupName))
-		return
-	}
-	if err := selector.Set(*params.ProxyName); err != nil {
-		fn(changeProxyError(err.Error()))
-		return
-	}
-	// 与公开 mihomo 的 API 路由一致：持久化选择，配置重载后仍保持该节点。
-	// A DNS-only rebuild must retain a choice just made while connected.
-	if lastAppliedSelections == nil {
-		lastAppliedSelections = make(map[string]string)
-	}
-	lastAppliedSelections[*params.GroupName] = *params.ProxyName
-	cachefile.Cache().SetSelected(*params.GroupName, *params.ProxyName)
-	fn(changeProxySuccess())
 }
 
 // handleAsyncTestDelay：延迟测试
@@ -373,16 +277,17 @@ func handleGetExternalProviders() string {
 	return string(data)
 }
 
-// handleUpdateExternalProvider：异步刷新指定外部供应商（成功返回空串，失败返回脱敏错误文本）
-func handleUpdateExternalProvider(name string, fn func(string)) {
+// handleUpdateExternalProvider：异步刷新指定外部供应商（成功返回空串，失败返回脱敏错误文本）。
+// 刷新前后校验调用方身份，防止旧配置的刷新结果回写新配置状态。
+func handleUpdateExternalProvider(name string, identity IdentityAssertion, fn func(string)) {
 	go func() {
-		fn(refreshExternalProvider(getExternalProvidersRaw(), name))
+		fn(refreshExternalProviderWithIdentity(getExternalProvidersRaw, name, identity))
 	}()
 }
 
 // Desktop compatibility uses the same sanitized provider update operation.
-func handleUpdateProvider(name string) error {
-	if msg := refreshExternalProvider(getExternalProvidersRaw(), name); msg != "" {
+func handleUpdateProvider(name string, identity IdentityAssertion) error {
+	if msg := refreshExternalProviderWithIdentity(getExternalProvidersRaw, name, identity); msg != "" {
 		return fmt.Errorf("%s", msg)
 	}
 	return nil

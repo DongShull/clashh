@@ -1,5 +1,5 @@
 import { DesktopHelpTip } from './DesktopHelpTip';
-// TrafficPage：桌面「流量」页。只展示本机 ClashH 接管流量的真实持久化账本；
+// TrafficPage：桌面「流量」页。只展示本机 ClashBorbo 接管流量的真实持久化账本；
 // 未接入的应用归因不猜测，残差/未知出口不分配给任何节点或配置。
 import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
@@ -273,7 +273,7 @@ export struct TrafficPage {
       await this.loadProfiles();
       await desktopTrafficLedger.sampleNow();
       if (!this.state.sampling) {
-        this.actionMessage = L(this.lang, '当前未在采样；历史账本仍可查看。连接 ClashH 后会自动继续记录。', 'Sampling is paused; recorded history remains available and resumes after ClashH connects.');
+        this.actionMessage = L(this.lang, '当前未在采样；历史账本仍可查看。连接 ClashBorbo 后会自动继续记录。', 'Sampling is paused; recorded history remains available and resumes after ClashBorbo connects.');
       }
     } catch (e) {
       this.actionError = L(this.lang, '刷新失败：', 'Refresh failed: ') + displayError(e, this.lang);
@@ -346,7 +346,7 @@ export struct TrafficPage {
   private friendlyImportError(error: Object | null | undefined): string {
     const raw: string = errorText(error);
     if (raw === 'TRAFFIC_IMPORT_INVALID_JSON') return L(this.lang, '所选文件不是有效的 JSON 文本，未导入。', 'The selected file is not valid JSON text; nothing was imported.') + ' (' + raw + ')';
-    if (raw === 'TRAFFIC_IMPORT_UNSUPPORTED_FORMAT') return L(this.lang, '所选文件不是 ClashH 流量账本导出或兼容的旧账本格式，未导入。', 'The selected file is not a ClashH traffic-ledger export or compatible legacy ledger; nothing was imported.') + ' (' + raw + ')';
+    if (raw === 'TRAFFIC_IMPORT_UNSUPPORTED_FORMAT') return L(this.lang, '所选文件不是 ClashBorbo 流量账本导出或兼容的旧账本格式，未导入。', 'The selected file is not a ClashBorbo traffic-ledger export or compatible legacy ledger; nothing was imported.') + ' (' + raw + ')';
     if (raw === 'TRAFFIC_LEDGER_INVALID_HEADER' || raw === 'TRAFFIC_LEDGER_INVALID_BUCKET' || raw === 'TRAFFIC_LEDGER_INVALID_PROFILE' || raw === 'TRAFFIC_LEDGER_INVALID_EGRESS' || raw === 'TRAFFIC_LEDGER_INVALID_NAMES') {
       return L(this.lang, '账本内容校验失败：格式版本、时间桶、整数流量或归因明细不一致，未导入。', 'Ledger validation failed: the format version, time buckets, integer counters or attribution detail are inconsistent; nothing was imported.') + ' (' + raw + ')';
     }
@@ -364,8 +364,8 @@ export struct TrafficPage {
     this.actionError = '';
     try {
       const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-      options.newFileNames = ['ClashH-traffic-' + this.fileStamp(Date.now()) + '.json'];
-      options.fileSuffixChoices = ['ClashH traffic|.json'];
+      options.newFileNames = ['ClashBorbo-traffic-' + this.fileStamp(Date.now()) + '.json'];
+      options.fileSuffixChoices = ['ClashBorbo traffic|.json'];
       const result: string[] = await new picker.DocumentViewPicker(this.context).save(options);
       if (result.length === 0 || result[0].length === 0) {
         this.actionMessage = L(this.lang, '未选择保存位置，已取消导出。', 'No save location selected; export cancelled.');
@@ -446,7 +446,7 @@ export struct TrafficPage {
   private statusText(): string {
     if (this.state.sampling) {
       if (this.state.lastSampleError.length > 0) return L(this.lang, '采样出现异常，保留上次已确认账本并自动重试', 'Sampling issue; last confirmed ledger kept while retrying');
-      return L(this.lang, '正在采样 · 本机 ClashH 内核真实总量与连接累计', 'Sampling live local ClashH totals and per-connection counters');
+      return L(this.lang, '正在采样 · 本机 ClashBorbo 内核真实总量与连接累计', 'Sampling live local ClashBorbo totals and per-connection counters');
     }
     if (this.state.corePhase === 'connecting') return L(this.lang, '正在连接；内核确认后自动开始采样', 'Connecting; sampling starts after the core confirms');
     if (this.state.corePhase === 'disconnecting') return L(this.lang, '正在断开；历史账本保留', 'Disconnecting; recorded history is retained');
@@ -672,7 +672,7 @@ export struct TrafficPage {
     return [
       { key: 'download', label: L(this.lang, '累计下载', 'Total download'), value: formatBytes(t.download), detail: L(this.lang, '所选范围下行总量', 'Total download in range'), color: p.text },
       { key: 'upload', label: L(this.lang, '累计上传', 'Total upload'), value: formatBytes(t.upload), detail: L(this.lang, '所选范围上行总量', 'Total upload in range'), color: p.text },
-      { key: 'total', label: L(this.lang, '合计流量', 'Total traffic'), value: formatBytes(t.download + t.upload), detail: L(this.lang, '上下行合计 · 仅 ClashH', 'Upload + download · ClashH only'), color: p.text }
+      { key: 'total', label: L(this.lang, '合计流量', 'Total traffic'), value: formatBytes(t.download + t.upload), detail: L(this.lang, '上下行合计 · 仅 ClashBorbo', 'Upload + download · ClashBorbo only'), color: p.text }
     ];
   }
 
@@ -798,7 +798,7 @@ export struct TrafficPage {
       if (!this.hasChartData(this.slots())) {
         Column({ space: 8 }) {
           Text('— — —').fontSize(this.fs(18)).fontColor(this.p().borderStrong).letterSpacing(3)
-          Text(L(this.lang, '所选范围内暂无已记录的 ClashH 流量', 'No recorded ClashH traffic in the selected range yet'))
+          Text(L(this.lang, '所选范围内暂无已记录的 ClashBorbo 流量', 'No recorded ClashBorbo traffic in the selected range yet'))
             .fontSize(this.fs(12)).fontColor(this.p().muted).textAlign(TextAlign.Center).maxLines(2)
           if (this.state.sampling) {
             Text(L(this.lang, '连接产生流量后将按采样小时自动计入', 'Traffic will appear here automatically as connections are sampled'))
@@ -1017,15 +1017,19 @@ export struct TrafficPage {
     }.alignItems(HorizontalAlign.Start).padding(this.pad()).width('100%').backgroundColor(this.p().surface).borderRadius(14).border({ width: 1, color: this.p().border })
   }
 
+  private headerSubtitle(): string {
+    return L(this.lang, '本机 ClashBorbo 接管流量的历史账本与归因边界', 'Persistent ledger for traffic handled by ClashBorbo on this device');
+  }
+
   @Builder
   private header() {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
         Row({ space: 7 }) {
           Text(L(this.lang, '流量', 'Traffic')).fontSize(this.fs(25)).fontWeight(FontWeight.Bold).fontColor(this.p().text)
-          DesktopHelpTip({ message: L(this.lang, '仅统计本机 ClashH 内核实际接管的流量（本地代理仅含使用该回环端口的连接，虚拟网卡仅含经其接管的流量），不是全设备流量；不包含绕过 ClashH 的直连。从首次成功采样起按差分计量，首次基线之前的字节不计；后续字节按采样时刻归入本地小时桶，周期约 1 秒，应用退出或采样暂停期间不能保证逐小时完整。本地账本与运营商/订阅计费无关。', 'Only traffic actually handled by the local ClashH core is counted (loopback proxy: connections using that port; virtual adapter: traffic routed through it). This is not whole-device usage and excludes traffic bypassing ClashH. Counting begins with the first successful sample baseline; earlier bytes are not counted. Later bytes are bucketed by local hour at about once per second; exact hourly coverage is not guaranteed while the app is closed or sampling is paused. This local ledger is unrelated to carrier or subscription billing.'), title: L(this.lang, '流量统计口径', 'Traffic scope'), lang: this.lang, dark: this.dark, fontScale: this.fontScale })
+          DesktopHelpTip({ message: L(this.lang, '仅统计本机 ClashBorbo 内核实际接管的流量（本地代理仅含使用该回环端口的连接，虚拟网卡仅含经其接管的流量），不是全设备流量；不包含绕过 ClashBorbo 的直连。从首次成功采样起按差分计量，首次基线之前的字节不计；后续字节按采样时刻归入本地小时桶，周期约 1 秒，应用退出或采样暂停期间不能保证逐小时完整。本地账本与运营商/订阅计费无关。', 'Only traffic actually handled by the local ClashBorbo core is counted (loopback proxy: connections using that port; virtual adapter: traffic routed through it). This is not whole-device usage and excludes traffic bypassing ClashBorbo. Counting begins with the first successful sample baseline; earlier bytes are not counted. Later bytes are bucketed by local hour at about once per second; exact hourly coverage is not guaranteed while the app is closed or sampling is paused. This local ledger is unrelated to carrier or subscription billing.'), title: L(this.lang, '流量统计口径', 'Traffic scope'), lang: this.lang, dark: this.dark, fontScale: this.fontScale })
         }.alignItems(VerticalAlign.Center)
-        Text(L(this.lang, '本机 ClashH 接管流量的历史账本与归因边界', 'Persistent ledger for traffic handled by ClashH on this device')).fontSize(this.fs(13)).fontColor(this.p().secondary).maxLines(2)
+        Text(this.headerSubtitle()).fontSize(this.fs(13)).fontColor(this.p().secondary).maxLines(2)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button(this.refreshing ? L(this.lang, '刷新中…', 'Refreshing…') : L(this.lang, '刷新', 'Refresh'))
         .fontSize(this.fs(12)).fontWeight(FontWeight.Medium).fontColor(this.p().secondary).backgroundColor(this.p().surface)
