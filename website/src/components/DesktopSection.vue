@@ -12,7 +12,7 @@ const views = [
   ['设置', '06-settings', '调整网络选项、快捷键和桌面外观。'],
 ];
 const current = shallowRef(views[0]);
-const image = (view) => '/previews/desktop/' + view[1] + '.jpeg';
+const image = (view) => '/previews/desktop/' + view[1] + '.jpeg?v=0.4.1-ui';
 </script>
 
 <template>
@@ -32,12 +32,12 @@ const image = (view) => '/previews/desktop/' + view[1] + '.jpeg';
         </div>
         <figure>
           <a class="preview" :href="image(current)" target="_blank" rel="noopener noreferrer" :aria-label="'打开' + current[0] + '模拟器原图'">
-            <img :src="image(current)" width="3120" height="2080" loading="lazy" :alt="'ClashH 鸿蒙电脑模拟器 · ' + current[0]" />
+            <img :src="image(current)" width="3120" height="2080" loading="lazy" :alt="'ClashBorbo 鸿蒙电脑模拟器 · ' + current[0]" />
           </a>
           <div class="switch" role="group" aria-label="切换电脑界面截图">
             <button v-for="view in views" :key="view[1]" type="button" :aria-pressed="view === current" @click="current = view">{{ view[0] }}</button>
           </div>
-          <figcaption aria-live="polite">模拟器界面示例 · {{ current[2] }}</figcaption>
+          <figcaption aria-live="polite">v0.4.1 模拟器实拍 · {{ current[2] }}</figcaption>
         </figure>
       </div>
       <ol class="steps">

@@ -59,15 +59,18 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 </p>
 
 <details>
-<summary>更多界面：配置左滑操作、启动页</summary>
+<summary>更多界面：配置左滑操作、设置与关于</summary>
 
 <p align="center">
   <img src="docs/screenshots/07-config-swipe.png" width="45%" alt="配置左滑：编辑、更新、删除">
-  <img src="docs/screenshots/06-startup.png" width="45%" alt="ClashH 启动画面">
+  <img src="docs/screenshots/08-settings.png" width="45%" alt="设置：外观、语言与网络">
+</p>
+<p align="center">
+  <img src="docs/screenshots/09-about.png" width="45%" alt="关于：版本、内核与开源协议">
 </p>
 </details>
 
-<sub>界面为脱敏预览，部分采用历史截图更新标识；具体功能与布局以当前源码为准。</sub>
+<sub>v0.4.1 首页为手机真机实拍，配置名、节点名和月用量使用脱敏示例值，折线为真实采样；其余界面为当前版本模拟器实拍。</sub>
 
 ## 鸿蒙电脑端
 
@@ -77,18 +80,21 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 - **桌面连接状态**：左侧导航底部常驻状态灯，由真实核心快照更新；未连接或异常为红色，已连接为绿色，检查、连接和断开过程中为琥珀色，并提供文本状态提示。无互动、无装饰性动画。
 - **原生交互**：数据表格、搜索与筛选、按需展开、鼠标悬浮提示、原生设置弹窗和快捷键；功能与说明就近展示，不需要滚到页面底部寻找编辑入口。
 
-### 更多电脑界面
+### 电脑界面预览
+
+<sub>v0.4.1 电脑模拟器实拍，使用测试配置。</sub>
 
 <p align="center">
+  <img src="docs/screenshots/desktop/01-overview.jpeg" width="48%" alt="概览：连接、实时速率与网络状态">
   <img src="docs/screenshots/desktop/02-proxy.jpeg" width="48%" alt="代理：代理组、节点、测速与资源">
+</p>
+<p align="center">
   <img src="docs/screenshots/desktop/03-config.jpeg" width="48%" alt="配置：本地 YAML、订阅、规则覆写与生效预览">
-</p>
-<p align="center">
   <img src="docs/screenshots/desktop/04-monitor.jpeg" width="48%" alt="监控：连接、日志、诊断、网站测试">
-  <img src="docs/screenshots/desktop/05-traffic.jpeg" width="48%" alt="流量：历史统计与归因">
 </p>
 <p align="center">
-  <img src="docs/screenshots/desktop/06-settings.jpeg" width="72%" alt="设置：外观、网络与内核、电脑端增强、备份与本地数据">
+  <img src="docs/screenshots/desktop/05-traffic.jpeg" width="48%" alt="流量：历史统计与归因">
+  <img src="docs/screenshots/desktop/06-settings.jpeg" width="48%" alt="设置：外观、网络与内核、电脑端增强、备份与本地数据">
 </p>
 
 ### 1. 概览：连接、配置、实时流量、网络状态

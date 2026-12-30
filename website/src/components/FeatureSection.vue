@@ -13,17 +13,17 @@ const tabs = [
     desc: '连接状态、实时速率和本月流量都在同一页；切模式、换节点、测延迟，拇指不用来回找。',
     shots: [
       {
-        src: '/previews/home.png',
-        label: '首页示意',
-        alt: 'ClashH 首页界面：顶部为 ClashH 与示例配置，下方是连接按钮、实时流量、流量统计、规则/全局/直连模式、代理分组与悬浮底部胶囊',
-        caption: '首页：连接、实时流量、月度统计、分流模式与节点选择',
+        src: '/previews/home.png?v=0.4.1-ui',
+        label: '首页实景',
+        alt: 'ClashBorbo 首页：连接、实时速率和折线、月流量统计、分流模式及代理组',
+        caption: '真机实拍：实时流量折线为真实采样，配置名、节点名和月用量已脱敏',
       },
     ],
     points: [
       {
         icon: 'activity',
         title: '实时流量，心里有数',
-        text: '上行、下行速率分开展示；本次连接用了多少单独累计，不和本月统计混在一起。',
+        text: '上行、下行速率和实时趋势集中展示；本次连接累计量与本月统计分开。',
       },
       {
         icon: 'layers',
@@ -51,22 +51,22 @@ const tabs = [
     desc: '已有订阅、节点分享链接或本地配置文件都可以尝试导入。相机能扫，相册也能选；导入后点一下配置卡片即可切换。',
     shots: [
       {
-        src: '/previews/config.png',
+        src: '/previews/config.png?v=0.4.1-ui',
         label: '配置列表',
-        alt: 'ClashH 配置列表界面：导入输入框、示例配置与示例订阅，点击卡片切换、当前项蓝色边框',
+        alt: 'ClashBorbo 配置页面：导入入口、示例配置与蓝色选中边框',
         caption: '配置列表：点击卡片切换，当前配置蓝色选中态',
       },
       {
-        src: '/previews/config-swipe.png',
+        src: '/previews/config-swipe.png?v=0.4.1-ui',
         label: '左滑操作',
         alt: '配置左滑后的编辑、更新、删除三个操作',
         caption: '左滑配置卡片：编辑、更新、删除',
       },
       {
-        src: '/previews/config-detail.png',
+        src: '/previews/config-detail.png?v=0.4.1-ui',
         label: '配置详情',
-        alt: 'ClashH 配置详情界面：可编辑名称与备注，下方列出类型、文件和更新时间',
-        caption: '配置详情：编辑名称、备注与订阅地址，右上角保存',
+        alt: 'ClashBorbo 配置详情界面：可编辑名称与备注，下方列出类型、文件和更新时间',
+        caption: '配置详情：编辑名称与备注，右上角保存',
       },
     ],
     points: [
@@ -96,10 +96,22 @@ const tabs = [
     desc: '连接详情、请求记录、日志和 Geo 资源各有入口。日志默认脱敏，把状态说清楚，也把隐私留住。',
     shots: [
       {
-        src: '/previews/tools.png',
+        src: '/previews/tools.png?v=0.4.1-ui',
         label: '工具实景',
-        alt: 'ClashH 工具界面：诊断分区包含连接详情、请求记录、日志、资源，应用分区包含设置与关于',
-        caption: '工具：诊断、日志脱敏、Geo 资源状态与设置集中在一页',
+        alt: 'ClashBorbo 工具界面：诊断、应用设置、隐私政策、更新记录与关于',
+        caption: '工具：诊断、资源、应用设置与信息入口',
+      },
+      {
+        src: '/previews/settings.png?v=0.4.1-ui',
+        label: '设置',
+        alt: 'ClashBorbo 设置：外观、语言、自动检测 IP、自动检查更新、DNS 与端口',
+        caption: '设置：常用开关和网络设置集中管理',
+      },
+      {
+        src: '/previews/about.png?v=0.4.1-ui',
+        label: '关于',
+        alt: 'ClashBorbo 关于页面：应用版本、内核版本、开源协议和仓库',
+        caption: '关于：应用版本、内核与开源信息',
       },
     ],
     points: [
@@ -231,15 +243,15 @@ function onDialogClick(event) {
                 <img
                   :key="activeShot.src"
                   :src="activeShot.src"
-                  :alt="'历史版本界面示意：' + activeShot.alt"
-                  width="1257"
-                  height="2048"
+                  :alt="'v0.4.1 界面实拍：' + activeShot.alt"
+                  width="1320"
+                  height="2232"
                   decoding="async"
                 />
               </Transition>
             </button>
 
-            <div v-if="activeTab.shots.length > 1" class="shot-switch" role="group" aria-label="切换配置界面截图">
+            <div v-if="activeTab.shots.length > 1" class="shot-switch" role="group" aria-label="切换界面截图">
               <button
                 v-for="(shot, index) in activeTab.shots"
                 :key="shot.src"
@@ -282,7 +294,7 @@ function onDialogClick(event) {
                     完整功能指南
                     <AppIcon name="arrow-up-right" :size="15" />
                   </a>
-                  <span>界面示意基于历史版本，标题与设置布局以当前应用为准；不代表真机连通性、性能或兼容性结论</span>
+                  <span>v0.4.1 界面实拍：首页为脱敏真机截图，其余为模拟器截图，不代表性能或兼容性结论。</span>
                 </div>
               </div>
             </Transition>
@@ -296,7 +308,7 @@ function onDialogClick(event) {
         <button class="lightbox__close" type="button" aria-label="关闭截图预览" @click="closeLightbox">
           <AppIcon name="close" :size="20" />
         </button>
-        <img :src="modalShot.src" :alt="'历史版本界面示意：' + modalShot.alt" width="1257" height="2048" />
+        <img :src="modalShot.src" :alt="'v0.4.1 界面实拍：' + modalShot.alt" width="1320" height="2232" />
         <p class="lightbox__meta">
           <b>{{ modalShot.label }}</b>
           {{ modalShot.caption }}
