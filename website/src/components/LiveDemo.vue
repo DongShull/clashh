@@ -4,8 +4,6 @@ import AppIcon from './AppIcon.vue';
 
 const KB = 1024;
 const MB = 1024 * 1024;
-const now = new Date();
-const monthLabel = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
 const modes = [
   { id: 'rule', label: '规则', hint: '规则模式：以下为各分组的选中节点，非全局出口' },
@@ -17,6 +15,13 @@ const mode = ref('rule');
 const status = ref('idle');
 const selectedNodeId = ref('hk');
 const testing = ref(false);
+const quickTesting = ref(false);
+const quickDelay = ref(null);
+const ipExpanded = ref(false);
+const monthlyExpanded = ref(false);
+const nodesExpanded = ref(false);
+const trend = ref([]);
+let quickTimer = null;
 const toast = ref('');
 
 const nodes = reactive([
@@ -68,6 +73,31 @@ const sessionText = computed(() => formatBytes(sessionBytes.value));
 const monthlyText = computed(() => formatBytes(monthlyBytes.value));
 const upRateText = computed(() => formatRate(rates.up));
 const downRateText = computed(() => formatRate(rates.down));
+const chartMax = computed(() => Math.max(1, ...trend.value.flatMap(point => [point.up, point.down])));
+function chartPoints(key) {
+  const baseline = key === 'up' ? 52 : 48;
+  const series = Array.from({ length: 30 - trend.value.length }, () => ({ up: 0, down: 0 })).concat(trend.value);
+  return series.map((point, index) => {
+    const x = 198 - (series.length - 1 - index) * 196 / 29;
+    const y = baseline - 42 * point[key] / chartMax.value;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+}
+function resetQuickTest() {
+  clearTimeout(quickTimer);
+  quickTesting.value = false;
+  quickDelay.value = null;
+}
+function testCurrentNode() {
+  if (!isConnected.value || quickTesting.value || mode.value === 'direct') return;
+  quickTesting.value = true;
+  const node = selectedNode.value;
+  quickTimer = setTimeout(() => {
+    quickDelay.value = 24 + Math.round(Math.random() * 64);
+    node.delay = quickDelay.value;
+    quickTesting.value = false;
+  }, 550);
+}
 
 function simulateTick() {
   const down = MB * (0.55 + Math.random() * 2.1);
@@ -75,6 +105,7 @@ function simulateTick() {
   const elapsed = 0.9;
   rates.down = down;
   rates.up = up;
+  trend.value = [...trend.value, { up, down }].slice(-30);
   const delta = (down + up) * elapsed;
   sessionBytes.value += delta;
   monthlyBytes.value += delta;
@@ -93,6 +124,9 @@ function disconnect() {
   rates.up = 0;
   rates.down = 0;
   sessionBytes.value = 0;
+  trend.value = [];
+  ipExpanded.value = false;
+  resetQuickTest();
 }
 
 function toggleConnection() {
@@ -114,6 +148,7 @@ function toggleConnection() {
 
 function setMode(nextMode) {
   mode.value = nextMode;
+  resetQuickTest();
 }
 
 function testNodes() {
@@ -136,6 +171,7 @@ function testNodes() {
 function selectNode(node) {
   if (mode.value === 'direct' || node.delay === null) return;
   selectedNodeId.value = node.id;
+  resetQuickTest();
 }
 
 function onNavClick(label) {
@@ -150,6 +186,7 @@ onBeforeUnmount(() => {
   stopSimulation();
   clearTimeout(connectTimer);
   clearTimeout(toastTimer);
+  clearTimeout(quickTimer);
   delayTimers.forEach((timer) => clearTimeout(timer));
   delayTimers.clear();
 });
@@ -179,122 +216,129 @@ onBeforeUnmount(() => {
 
         <div class="phone__scroll">
           <header class="phone__head">
-            <div>
-              <p class="phone__title latin">ClashH</p>
-              <p class="phone__sub">示例配置</p>
-            </div>
             <span class="phone__app">
               <img src="/brand/clashh-logo.png" alt="" width="38" height="38" />
             </span>
+            <div>
+              <p class="phone__title latin">ClashBorbo</p>
+              <p class="phone__sub">示例配置</p>
+            </div>
           </header>
 
-          <div class="pcard pcard--conn">
-            <div class="conn__copy">
-              <p class="pcard__name">示例配置</p>
-              <p class="conn__state" :aria-live="status === 'connecting' ? 'polite' : 'off'">
-                <i class="state-dot" aria-hidden="true"></i>
-                {{ statusText }}
-              </p>
+          <div class="pcard pcard--overview">
+            <div class="pcard--conn">
+              <div class="conn__copy">
+                <p class="pcard__name">{{ isConnected ? (mode === 'direct' ? 'DIRECT' : selectedNode.name) : '示例配置' }}</p>
+                <p class="conn__state" :aria-live="status === 'connecting' ? 'polite' : 'off'">
+                  <i class="state-dot" aria-hidden="true"></i>
+                  {{ statusText }}
+                  <span v-if="quickTesting">测速中…</span>
+                  <b v-else-if="quickDelay !== null" class="quick-delay">{{ quickDelay }} ms</b>
+                </p>
+              </div>
+              <button
+                class="connect-btn"
+                :class="{ 'is-on': isConnected, 'is-busy': status === 'connecting' }"
+                type="button"
+                :aria-pressed="isConnected"
+                @click="toggleConnection"
+              >
+                <span v-if="status === 'connecting'" class="spinner" aria-hidden="true"></span>
+                {{ buttonText }}
+              </button>
             </div>
-            <button
-              class="connect-btn"
-              :class="{ 'is-on': isConnected, 'is-busy': status === 'connecting' }"
-              type="button"
-              :aria-pressed="isConnected"
-              @click="toggleConnection"
-            >
-              <span v-if="status === 'connecting'" class="spinner" aria-hidden="true"></span>
-              {{ buttonText }}
-            </button>
+            <div class="overview__metrics">
+              <div class="overview__trend">
+                <div class="traffic__rates">
+                  <div><span>实时流量</span><p class="rate latin">{{ sessionText }}</p></div>
+                  <div><span>上行</span><p class="rate rate--up latin">{{ upRateText }}</p></div>
+                  <div><span>下行</span><p class="rate rate--down latin">{{ downRateText }}</p></div>
+                </div>
+                <svg class="traffic__chart" viewBox="0 0 200 56" preserveAspectRatio="none" role="img" aria-label="模拟上下行实时流量趋势">
+                  <path d="M2 4H198 M2 28H198 M2 52H198" class="chart-grid"/>
+                  <polyline :points="chartPoints('up')" class="chart-up"/>
+                  <polyline :points="chartPoints('down')" class="chart-down"/>
+                </svg>
+              </div>
+              <div class="overview__actions">
+                <button type="button" :disabled="!isConnected || quickTesting || mode === 'direct'" @click="testCurrentNode">{{ quickTesting ? '测速中' : '节点测试' }}</button>
+                <button type="button" :aria-expanded="ipExpanded" @click="ipExpanded = !ipExpanded">{{ ipExpanded ? '收起 IP' : 'IP 检测' }}</button>
+              </div>
+            </div>
+            <div v-if="ipExpanded" class="ip-preview">
+              <span>出口 IP（演示）</span><b>{{ isConnected ? '203.0.113.8' : '未连接' }}</b>
+            </div>
           </div>
 
           <div class="pcard pcard--traffic">
-            <div class="traffic__head">
-              <span class="pcard__title">实时流量</span>
-              <span class="traffic__session">本次连接总量 <b class="latin">{{ sessionText }}</b></span>
-            </div>
-            <div class="traffic__rates">
-              <div>
-                <p class="rate rate--up latin">{{ upRateText }}</p>
-                <span>上行</span>
-              </div>
-              <div>
-                <p class="rate rate--down latin">{{ downRateText }}</p>
-                <span>下行</span>
-              </div>
-            </div>
-            <div class="traffic__month">
-              <div>
-                <p class="traffic__label">流量统计</p>
-                <p class="traffic__hint latin">{{ monthLabel }}</p>
-              </div>
-              <p class="traffic__total latin">{{ monthlyText }}</p>
-            </div>
-            <div class="traffic__rows">
-              <div><span>示例配置</span><b class="latin">{{ monthlyText }}</b></div>
-              <div><span>示例订阅</span><b class="latin">0 B</b></div>
-            </div>
-            <p class="traffic__footnote">每月 1 日 00:00 按设备本地时间更新</p>
-          </div>
-
-          <div class="modes" role="group" aria-label="分流模式">
-            <button
-              v-for="item in modes"
-              :key="item.id"
-              type="button"
-              :class="{ 'is-active': mode === item.id }"
-              :aria-pressed="mode === item.id"
-              @click="setMode(item.id)"
-            >
-              {{ item.label }}
+            <button class="traffic__month" type="button" :aria-expanded="monthlyExpanded" @click="monthlyExpanded = !monthlyExpanded">
+              <span class="traffic__label">流量统计</span>
+              <span class="traffic__amount"><b class="traffic__total latin">{{ monthlyText }}</b><AppIcon name="chevron" :size="12" :class="{ 'is-expanded': monthlyExpanded }" /></span>
             </button>
-          </div>
-          <p class="mode-hint" aria-live="polite">{{ modeHint }}</p>
-
-          <div class="pcard pcard--nodes" :class="{ 'is-muted': mode === 'direct' }">
-            <div class="nodes__sub">
-              <span>当前订阅</span>
-              <b>示例配置</b>
-              <AppIcon name="chevron" :size="11" />
-            </div>
-            <div class="nodes__group">
-              <span class="nodes__chev" aria-hidden="true"><AppIcon name="chevron" :size="11" /></span>
-              <span class="nodes__group-name">{{ currentGroup }}</span>
-              <b class="nodes__current">{{ mode === 'direct' ? 'DIRECT' : selectedNode.name }}</b>
-              <button
-                class="test-btn"
-                type="button"
-                :disabled="mode === 'direct' || testing"
-                @click="testNodes"
-              >
-                {{ testing ? '测速中' : '延迟测试' }}
-              </button>
-              <span class="nodes__more" aria-hidden="true"><AppIcon name="chevron" :size="11" /></span>
-            </div>
-            <div class="nodes__list">
-              <button
-                v-for="node in nodes"
-                :key="node.id"
-                class="node"
-                :class="{ 'is-selected': selectedNodeId === node.id && mode !== 'direct' }"
-                type="button"
-                :disabled="mode === 'direct' || node.delay === null"
-                :aria-pressed="selectedNodeId === node.id && mode !== 'direct'"
-                @click="selectNode(node)"
-              >
-                <span class="node__name">{{ node.name }}</span>
-                <span class="node__delay latin">{{ node.delay === null ? '···' : `${node.delay} ms` }}</span>
-              </button>
-            </div>
-            <p v-if="mode === 'direct'" class="nodes__blocked">直连模式不经过代理节点</p>
+            <template v-if="monthlyExpanded">
+              <div class="traffic__rows">
+                <div><span>示例配置</span><b class="latin">{{ monthlyText }}</b></div>
+                <div><span>示例订阅</span><b class="latin">0 B</b></div>
+              </div>
+              <p class="traffic__footnote">每月 1 日 00:00 按设备本地时间更新</p>
+            </template>
           </div>
 
-          <div class="pcard pcard--extra" aria-hidden="true">
-            <span class="nodes__chev"><AppIcon name="chevron" :size="11" /></span>
-            <span class="extra__name latin">GLOBAL</span>
-            <span class="extra__current latin">DIRECT</span>
-            <span class="extra__pill">延迟测试</span>
-            <span class="nodes__more"><AppIcon name="chevron" :size="11" /></span>
+          <div class="pcard pcard--policy">
+            <div class="modes" role="group" aria-label="分流模式">
+              <button
+                v-for="item in modes"
+                :key="item.id"
+                type="button"
+                :class="{ 'is-active': mode === item.id }"
+                :aria-pressed="mode === item.id"
+                @click="setMode(item.id)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+            <p class="mode-hint" aria-live="polite">{{ modeHint }}</p>
+
+            <div class="pcard--nodes" :class="{ 'is-muted': mode === 'direct' }">
+              <div class="nodes__sub">
+                <span>当前订阅</span>
+                <b>示例配置</b>
+                <AppIcon name="chevron" :size="11" />
+              </div>
+              <p class="nodes__main">主代理组</p>
+              <div class="nodes__group">
+                <button type="button" class="nodes__summary" :aria-expanded="nodesExpanded" @click="nodesExpanded = !nodesExpanded">
+                  <span class="nodes__group-name">{{ currentGroup }}</span>
+                  <b class="nodes__current">{{ mode === 'direct' ? 'DIRECT' : selectedNode.name }}</b>
+                </button>
+                <button
+                  class="test-btn"
+                  type="button"
+                  :disabled="mode === 'direct' || testing"
+                  @click="testNodes"
+                >
+                  {{ testing ? '测速中' : '延迟测试' }}
+                </button>
+                <button class="nodes__more" type="button" aria-label="展开或收起代理组" :aria-expanded="nodesExpanded" @click="nodesExpanded = !nodesExpanded"><AppIcon name="chevron" :size="11" :class="{ 'is-expanded': nodesExpanded }" /></button>
+              </div>
+              <div v-if="nodesExpanded" class="nodes__list">
+                <button
+                  v-for="node in nodes"
+                  :key="node.id"
+                  class="node"
+                  :class="{ 'is-selected': selectedNodeId === node.id && mode !== 'direct' }"
+                  type="button"
+                  :disabled="mode === 'direct' || node.delay === null"
+                  :aria-pressed="selectedNodeId === node.id && mode !== 'direct'"
+                  @click="selectNode(node)"
+                >
+                  <span class="node__name">{{ node.name }}</span>
+                  <span class="node__delay latin">{{ node.delay === null ? '···' : `${node.delay} ms` }}</span>
+                </button>
+              </div>
+              <p v-if="mode === 'direct'" class="nodes__blocked">直连模式不经过代理节点</p>
+            </div>
+
           </div>
         </div>
 
@@ -662,29 +706,11 @@ onBeforeUnmount(() => {
   padding: 13px 14px 12px;
 }
 
-.traffic__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .pcard__title {
   font-size: 15px;
   font-weight: 800;
   line-height: 1.3;
   letter-spacing: -0.01em;
-}
-
-.traffic__session {
-  color: #8b94a8;
-  font-size: 9.5px;
-  white-space: nowrap;
-}
-
-.traffic__session b {
-  color: #55627a;
-  font-weight: 700;
 }
 
 .traffic__rates {
@@ -732,13 +758,6 @@ onBeforeUnmount(() => {
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.01em;
-}
-
-.traffic__hint {
-  margin-top: 2px;
-  color: #98a1b4;
-  font-size: 9.5px;
-  line-height: 1.25;
 }
 
 .traffic__total {
@@ -861,13 +880,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.nodes__chev {
-  display: grid;
-  place-items: center;
-  color: #7f889c;
-  transform: rotate(90deg);
-}
-
 .nodes__group-name {
   letter-spacing: -0.01em;
 }
@@ -974,7 +986,7 @@ onBeforeUnmount(() => {
 
 .pcard--nodes.is-muted .nodes__list,
 .pcard--nodes.is-muted .test-btn {
-  opacity: 0.22;
+  opacity: 0.45;
 }
 
 .nodes__blocked {
@@ -989,39 +1001,6 @@ onBeforeUnmount(() => {
   font-weight: 700;
   backdrop-filter: blur(1.5px);
   pointer-events: none;
-}
-
-.pcard--extra {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  padding: 11px 12px;
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.extra__name {
-  letter-spacing: -0.01em;
-}
-
-.extra__current {
-  color: #8b94a8;
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.extra__pill {
-  margin-left: auto;
-  height: 25px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: #f0f2f7;
-  color: #33405a;
-  font-size: 9.5px;
-  line-height: 25px;
 }
 
 .phone__toast {
@@ -1179,4 +1158,54 @@ onBeforeUnmount(() => {
     text-align: center;
   }
 }
+
+/* Match the v0.4.1 native homepage: three cards and shared bottom-up chart. */
+.phone__head { justify-content: flex-start; gap: 9px; padding: 4px 3px 6px; }
+.phone__app { flex-shrink: 0; background: transparent; box-shadow: none; border-radius: 0; }
+.phone__title { font-size: 22px; }
+.phone__screen { background: #f0f1f3; }
+.pcard { box-shadow: none; border-radius: 16px; }
+.pcard--overview { padding: 12px; }
+.pcard--conn { padding: 0 0 11px; border-bottom: 1px solid #d9dce0; }
+.connect-btn.is-on { background: #e53c22; box-shadow: none; }
+.connect-btn.is-on:hover { background: #cc321b; }
+.quick-delay { color: #16855e; }
+.overview__metrics { display: grid; grid-template-columns: minmax(0, 3fr) minmax(64px, 1fr); gap: 8px; align-items: center; padding-top: 10px; }
+.overview__trend { min-width: 0; }
+.traffic__rates { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin: 0; }
+.traffic__rates > div:nth-child(2) { text-align: center; }
+.traffic__rates > div:nth-child(3) { text-align: right; }
+.traffic__rates span { font-size: 9px; margin: 0 0 3px; }
+.rate { font-size: 12px; letter-spacing: -.04em; overflow: hidden; text-overflow: ellipsis; }
+.rate--up { color: #e99c28; }
+.rate--down { color: #487cf2; }
+.traffic__chart { display: block; width: 100%; height: 42px; margin-top: 4px; overflow: hidden; }
+.traffic__chart polyline { vector-effect: non-scaling-stroke; fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-grid { fill: none; stroke: #e3e5e8; stroke-width: .7; }
+.chart-up { stroke: #e99c28; }
+.chart-down { stroke: #487cf2; }
+.overview__actions { display: flex; flex-direction: column; gap: 5px; }
+.overview__actions button { height: 29px; padding: 0 3px; border-radius: 8px; background: #f0f1f3; color: #4072da; font-size: 10px; font-weight: 650; white-space: nowrap; }
+.overview__actions button:disabled { opacity: .5; }
+.ip-preview { display: flex; justify-content: space-between; padding-top: 10px; margin-top: 8px; border-top: 1px solid #e4e7eb; font-size: 10px; }
+.pcard--traffic { padding: 13px 12px; }
+.traffic__month { width: 100%; margin: 0; padding: 0; border: 0; align-items: center; text-align: left; }
+.traffic__amount { display: inline-flex; align-items: center; gap: 6px; color: #89919c; }
+.traffic__total { font-size: 20px; }
+.is-expanded { transform: rotate(90deg); }
+.pcard--policy { padding: 9px 10px 10px; }
+.modes { margin: 0; gap: 7px; }
+.modes button { height: 36px; border-radius: 10px; background: #f0f1f3; box-shadow: none; }
+.modes button.is-active { background: #487cf2; box-shadow: none; }
+.mode-hint { margin: 8px 0 0; white-space: normal; }
+.pcard--nodes { padding: 8px 0 0; position: relative; }
+.nodes__sub { padding-bottom: 9px; }
+.nodes__sub svg { margin-left: auto; }
+.nodes__main { color: #4072da; font-weight: 750; font-size: 11px; margin-top: 9px; }
+.nodes__summary { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; text-align: left; }
+.nodes__current { color: #4072da; margin-left: 0; max-width: 100%; }
+.nodes__more { width: 20px; height: 28px; }
+.nodes__blocked { position: static; border-radius: 0; padding-top: 6px; background: none; backdrop-filter: none; font-size: 9px; }
+.nodes__list { margin-top: 3px; }
+
 </style>

@@ -96,7 +96,8 @@ const tabs = [
     desc: '连接详情、请求记录、日志和 Geo 资源各有入口。日志默认脱敏，把状态说清楚，也把隐私留住。',
     shots: [
       {
-        src: '/previews/tools.png?v=0.4.1-ui',
+        src: '/previews/tools.png?v=0.4.1-ui2',
+        height: 2848,
         label: '工具实景',
         alt: 'ClashBorbo 工具界面：诊断、应用设置、隐私政策、更新记录与关于',
         caption: '工具：诊断、资源、应用设置与信息入口',
@@ -199,7 +200,7 @@ function onDialogClick(event) {
 
       <div class="showcase" v-reveal="80">
         <div class="showcase__top">
-          <div class="tabs" role="tablist" aria-label="界面示意分类">
+          <div class="tabs" role="tablist" aria-label="界面实拍分类">
             <button
               v-for="(tab, index) in tabs"
               :id="`tab-${tab.id}`"
@@ -224,7 +225,7 @@ function onDialogClick(event) {
           </div>
           <p class="showcase__zoom-hint">
             <AppIcon name="search" :size="15" />
-            点击查看界面示意（布局更新中）
+            点击放大查看当前版本界面
           </p>
         </div>
 
@@ -235,6 +236,7 @@ function onDialogClick(event) {
 
             <button
               class="shot"
+              :class="{ 'shot--tall': activeShot.height === 2848 }"
               type="button"
               :aria-label="`放大查看截图：${activeShot.caption}`"
               @click="openLightbox"
@@ -245,7 +247,7 @@ function onDialogClick(event) {
                   :src="activeShot.src"
                   :alt="'v0.4.1 界面实拍：' + activeShot.alt"
                   width="1320"
-                  height="2232"
+                  :height="activeShot.height || 2232"
                   decoding="async"
                 />
               </Transition>
@@ -308,7 +310,7 @@ function onDialogClick(event) {
         <button class="lightbox__close" type="button" aria-label="关闭截图预览" @click="closeLightbox">
           <AppIcon name="close" :size="20" />
         </button>
-        <img :src="modalShot.src" :alt="'v0.4.1 界面实拍：' + modalShot.alt" width="1320" height="2232" />
+        <img :src="modalShot.src" :alt="'v0.4.1 界面实拍：' + modalShot.alt" width="1320" :height="modalShot.height || 2232" />
         <p class="lightbox__meta">
           <b>{{ modalShot.label }}</b>
           {{ modalShot.caption }}
@@ -490,6 +492,8 @@ function onDialogClick(event) {
   border-radius: 44px;
   cursor: zoom-in;
 }
+
+.shot--tall { width: min(78.4%, 262px); }
 
 .shot img {
   width: 100%;
@@ -784,6 +788,8 @@ function onDialogClick(event) {
     width: min(100%, 300px);
   }
 
+  .shot--tall { width: min(78.4%, 235px); }
+
   .showcase__word {
     font-size: clamp(4.4rem, 14vw, 7rem);
   }
@@ -837,6 +843,8 @@ function onDialogClick(event) {
   .shot {
     width: min(100%, 270px);
   }
+
+  .shot--tall { width: min(78.4%, 212px); }
 
   .shot img {
     border-radius: 36px;
