@@ -85,3 +85,16 @@ test('about uses exact project license and source pin without requiring a runnin
   assert.equal(data.find(x=>x.name==='about_license').value,lang==='en_US'?'Open-source license':'开源协议');
  }
 });
+
+
+test('tool entries use distinct native symbols for all nine routes',()=>{
+ const more=read('pages/MorePage.ets');
+ const entries=[...more.matchAll(/icon: \$r\('sys\.symbol\.([^']+)'\),[^\n]*route: '([^']+)'/g)];
+ assert.equal(entries.length,9);
+ assert.equal(new Set(entries.map(entry=>entry[1])).size,9);
+ const icons=Object.fromEntries(entries.map(entry=>[entry[2],entry[1]]));
+ assert.equal(icons.resources,'folder_fill');
+ assert.equal(icons.backup,'archivebox_fill');
+ assert.equal(icons.logs,'doc_text');
+ assert.equal(icons.changelog,'clock_arrow_2_circlepath');
+});

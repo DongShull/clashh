@@ -59,7 +59,7 @@ export struct MorePage {
         { icon: $r('sys.symbol.connection'), title: $r('app.string.connections_title'), desc: $r('app.string.tools_connections_desc'), route: 'connections' },
         { icon: $r('sys.symbol.paperplane_fill'), title: $r('app.string.requests_title'), desc: $r('app.string.tools_requests_desc'), route: 'requests' },
         { icon: $r('sys.symbol.doc_text'), title: $r('app.string.logs_title'), desc: $r('app.string.tools_logs_desc'), route: 'logs' },
-        { icon: $r('sys.symbol.archivebox_fill'), title: $r('app.string.resources_title'), desc: $r('app.string.tools_resources_desc'), route: 'resources' },
+        { icon: $r('sys.symbol.folder_fill'), title: $r('app.string.resources_title'), desc: $r('app.string.tools_resources_desc'), route: 'resources' },
       ]
     },
     {
@@ -75,7 +75,7 @@ export struct MorePage {
       title: $r('app.string.settings_group_about'),
       items: [
         { icon: $r('sys.symbol.info_circle_fill'), title: $r('app.string.about_title'), desc: $r('app.string.tools_empty_desc'), route: 'about' },
-        { icon: $r('sys.symbol.doc_text'), title: $r('app.string.experience_changelog'), desc: $r('app.string.tools_empty_desc'), route: 'changelog' },
+        { icon: $r('sys.symbol.clock_arrow_2_circlepath'), title: $r('app.string.experience_changelog'), desc: $r('app.string.tools_empty_desc'), route: 'changelog' },
         { icon: $r('sys.symbol.lock_fill'), title: $r('app.string.privacy_title'), desc: $r('app.string.tools_empty_desc'), route: 'privacy' },
       ]
     }

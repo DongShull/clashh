@@ -29,7 +29,7 @@
 </p>
 
 > [!NOTE]
-> **鸿蒙手机、平板与电脑统一主线 v0.4.1**
+> **鸿蒙手机、平板与电脑统一正式版 v0.4.1**
 >
 > 面向 HarmonyOS 7（API 26）ARM64 电脑 / 2in1，独立适配六个原生桌面模块，支持 TUN / 本地代理、配置编辑、监控、流量账本及桌面增强功能。欢迎拥有鸿蒙电脑真机的开发者参与测试。
 >
@@ -37,11 +37,11 @@
 >
 > 电脑适配已纳入 main，手机和平板保留原生界面；电脑兼容性仍持续收集真机反馈。历史桌面预览：[v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1)。
 
-**构建提示**　当前统一 v0.4.1，鸿蒙 Go 1.26.5 beta1。请按[构建指南](docs/build.md)自行编译和签名。完整变更见 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
+**构建提示**　main 已进入 v0.4.2（未发布），最新正式版仍为 v0.4.1；鸿蒙 Go 1.26.5 beta1。请按[构建指南](docs/build.md)自行编译和签名。完整变更见 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
 
 ## 关于 ClashH
 
-应用显示名称从 v0.4.1 起为 **ClashBorbo**；开源仓库仍为 ClashH，内核仍为 mihomo，包名和历史兼容性不变。
+自 v0.4.1 起，应用安装后显示为 **ClashBorbo**。本次仅调整应用名称，项目及开源仓库仍为 ClashH，官网、内核、包名、原有配置和使用方式不变。
 
 ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，基于 **mihomo 内核**，旨在让鸿蒙设备上的网络代理更加简单、易用，同时保留进阶用户所需的配置灵活性。
 
@@ -307,7 +307,7 @@ python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机、平板、电脑统一为 `v0.4.1 (1000016)`；v0.4.0 是统一源码基线。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机、平板、电脑的最新正式版为 `v0.4.1 (1000016)`；main 为 `v0.4.2 (1000017)` 未发布开发版本，v0.4.0 是统一源码基线。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.4.1 更新说明](docs/release-notes/v0.4.1.md)。
 
 ## 参与项目
 
@@ -324,7 +324,7 @@ bash scripts/check-no-secrets.sh
 
 | 贡献者 | 贡献内容 |
 | --- | --- |
-| [ArchieFu](https://github.com/ArchieFu) | 订阅 UA 兼容、AnyTLS 支持与构建安装指南（[PR #1](https://github.com/LanceC417/clashh/pull/1)） |
+| [ArchieFu](https://github.com/ArchieFu) | 订阅 UA 兼容、AnyTLS 支持与构建安装指南（[PR #1](https://github.com/LanceC417/clashh/pull/1)）；崩溃及内存泄漏修复、VPN/TUN、后台任务、RPC 生命周期与原生性能优化（[PR #4](https://github.com/LanceC417/clashh/pull/4)） |
 | [KorionCN](https://github.com/KorionCN) | 主代理组、出口 IP 检测、后台通知、构建及 VPN/RPC 稳定性改进（[PR #2](https://github.com/LanceC417/clashh/pull/2)）；订阅解析缓存、首页代理组快照、VPN 恢复提速、连接失败清理与隐私政策完善（[PR #3](https://github.com/LanceC417/clashh/pull/3)） |
 | [Hpyer](https://github.com/hpyer) | 外部代理供应商支持、隐藏组全局出口兼容、供应商界面及同名节点测速（[PR #5](https://github.com/LanceC417/clashh/pull/5)） |
 

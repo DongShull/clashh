@@ -105,6 +105,7 @@ function onStepKeydown(event, index) {
           <p class="section-lead">
             手机、平板与电脑统一为 v0.4.1（Build 1000016）。从发布页获取未签名构建，或按指南从源码构建。使用鸿蒙电脑请前往<a class="quickstart__doc" href="#desktop">电脑邀测</a>。
           </p>
+          <p class="section-lead">自 v0.4.1 起，应用安装后显示为 <strong>ClashBorbo</strong>。项目仍为 ClashH，原有配置及使用方式不变。</p>
           <ul class="quickstart__req" aria-label="安装前需要准备">
             <li v-for="item in requirements" :key="item">{{ item }}</li>
           </ul>
