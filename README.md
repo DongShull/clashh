@@ -54,7 +54,7 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
   <img src="docs/screenshots/03-config.png" width="45%" alt="配置：导入与切换">
 </p>
 <p align="center">
-  <img src="docs/screenshots/04-tools.png" width="35.3%" alt="工具：连接诊断、资源与设置">
+  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：连接诊断、资源与设置">
   <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：名称、备注与保存">
 </p>
 
