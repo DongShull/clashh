@@ -133,7 +133,7 @@ function vpnHarness(options = {}) {
 test('empty extension rejection values do not interrupt manual-connect cleanup and intent rollback', async () => {
   const h = vpnHarness({ startFailure: { value: undefined }, stopFailure: { value: null }, connectRejections: [undefined, new Error('real socket error')] });
   await assert.rejects(h.VpnControlService.start(context, false), error => error instanceof Error && error.message === 'real socket error');
-  assert.equal(h.client.connectAttempts, 8);
+  assert.equal(h.client.connectAttempts, 40);
   assert.deepEqual(h.writes, [{ desired: true, profileId: 'a' }, { desired: false, profileId: '' }]);
   assert.equal(h.warmResets, 1); assert.equal(h.keeperStops, 1); assert.equal(h.extensionStops, 1);
   assert.deepEqual(h.releasedLeases, [1]); assert.equal(h.VpnControlService.isConnecting(), false); assert.equal(h.gate.isReleasing(), false);
@@ -157,7 +157,7 @@ test('empty or throwing message getters during core connect keep localized fallb
   for (const automatic of [false, true]) {
     const h = vpnHarness({ connectRejections: [undefined, null, { message: '' }, unreadable] });
     await assert.rejects(h.VpnControlService.start(context, automatic), error => error instanceof Error && error.message === 'vpn_service_not_ready');
-    assert.equal(h.client.connectAttempts, 8); assert.equal(h.warmResets, 1); assert.deepEqual(h.releasedLeases, [1]);
+    assert.equal(h.client.connectAttempts, 40); assert.equal(h.warmResets, 1); assert.deepEqual(h.releasedLeases, [1]);
     assert.deepEqual(h.writes, automatic ? [{ desired: true, profileId: 'a' }] : [{ desired: true, profileId: 'a' }, { desired: false, profileId: '' }]);
     assert.equal(h.VpnControlService.isConnecting(), false);
   }

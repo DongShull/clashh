@@ -304,9 +304,9 @@ test('poll failures reset busy and allow a later timer to deliver logs; socket c
   assert.match(errors[2][1], /client closed/);
 
   const service = socketServiceSource;
-  const serviceStart = methodSource(service, 'async startService(): Promise<void>');
+  const serviceStart = methodSource(service, 'private async startOwnedService(): Promise<void>');
   assert.match(serviceStart, /client\.on\('close',[\s\S]*?this\.vpnService\.releaseClient\(client\.clientId\)/, 'the socket close handler must call the overridden release hook');
-  const serviceDestroy = methodSource(service, 'async destroy(): Promise<void>');
+  const serviceDestroy = methodSource(service, 'private async destroyOwnedService(): Promise<void>');
   assert.match(serviceDestroy, /this\.vpnService\.releaseClient\(client\.clientId\)[\s\S]*?this\.vpnService\.stopVpn\(\)/, 'destroy releases polling before stopping the core');
   const release = releaseSource;
   assert.ok(release.indexOf('this.stopObservingLogs()') < release.indexOf('super.releaseClient(clientId)'), 'subscription is stopped before base transport state is discarded');
@@ -318,7 +318,7 @@ test('UpdateProvider native contract rejects invalid names and missing providers
   const runtime = go('provider_runtime.go');
   assert.match(update, /refreshExternalProviderWithIdentity\(getExternalProvidersRaw, name, identity\)/);
   const normalize = goFunction(runtime, 'normalizeProviderName');
-  assert.match(normalize, /!validNativeID\(trimmed\)/);
+  assert.match(normalize, /!validProviderName\(trimmed\)/);
   assert.match(normalize, /return "", "invalid provider name"/);
   const shared = goFunction(runtime, 'refreshExternalProviderWithIdentity');
   assert.match(shared, /activeRuntimeIdentity\.validate\(assertion\.RuntimeToken, assertion\.ProfileID,[\s\S]*?assertion\.ConfigVersion, assertion\.ConfigRevision\)/);
@@ -329,14 +329,16 @@ test('UpdateProvider native contract rejects invalid names and missing providers
   assert.match(shared, /errors\.Is\(updateErr, resource\.ErrUpdateSuperseded\)/);
   assert.match(shared, /return sanitizeProviderError\(updateErr\)/);
   assert.ok((shared.match(/activeRuntimeIdentity\.validate\(/g) || []).length >= 3, 'identity is checked before, during guarded write and after refresh');
-  const valid = goFunction(contracts, 'validNativeID');
-  assert.match(valid, /return len\(id\) > 0 && len\(id\) <= MaxNativeIDBytes/);
+  const valid = goFunction(contracts, 'validProviderName');
+  assert.match(valid, /len\(name\) > MaxNativeIDBytes/);
+  assert.match(valid, /strings\.TrimSpace\(name\) == ""/);
+  assert.match(valid, /!strings\.ContainsRune\(name, 0\)/);
   assert.match(contracts, /MaxNativeIDBytes = 512/);
   const napi = goFunction(main, 'updateProvider');
   assert.match(napi, /promise := env\.NewPromise\(\)/);
   assert.match(napi, /if len\(args\) < 1 \{\s*promise\.Reject\("缺少供应商名称"\)\s*return promise\s*\}/);
   assert.match(napi, /name, _ := napi\.GetValueStringUtf8\(env\.Env, args\[0\]\.Value\)/);
-  assert.match(napi, /if !validNativeID\(name\) \{\s*promise\.Reject\("供应商名称无效"\)\s*return promise\s*\}/);
+  assert.match(napi, /if !validProviderName\(name\) \{\s*promise\.Reject\("供应商名称无效"\)\s*return promise\s*\}/);
   assert.match(napi, /assertion := activeIdentityAssertion\(\)/);
   assert.match(napi, /if len\(args\) > 1 \{[\s\S]*?decodeIdentityValue\(identityJSON\)[\s\S]*?assertion = decoded/);
   const asyncTail = napi.slice(napi.indexOf('go func()'));

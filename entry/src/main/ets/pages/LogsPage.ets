@@ -8,6 +8,7 @@ import { sanitizeLogPayload } from '../service/DiagSanitize';
 type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 
 interface LogItem {
+  id: number;
   level: LogLevel;
   time: string;
   payload: string;
@@ -130,6 +131,7 @@ export struct LogsPage {
   @State maskOn: boolean = true;
 
   @StorageLink('ClashH.appForeground') @Watch('syncVisibility') appForeground: boolean = true;
+  @StorageLink('ClashH.toolsTabActive') @Watch('syncVisibility') toolsTabActive: boolean = true;
   private pageShown: boolean = false;
   private observing: boolean = false;
   private observerQueue: Promise<void> = Promise.resolve();
@@ -147,7 +149,7 @@ export struct LogsPage {
 
   syncVisibility(): void {
     // 本地消息处理先停；异步内核订阅请求串行，避免旧 Stop 在新 Set 之后落地。
-    const wanted = this.pageShown && this.appForeground;
+    const wanted = this.pageShown && this.appForeground && this.toolsTabActive !== false;
     if (wanted && !this.observing) {
       this.client.onMessage(this.messageHandler);
       this.observing = true;
@@ -157,7 +159,7 @@ export struct LogsPage {
     }
     this.observerQueue = this.observerQueue.then(async (): Promise<void> => {
       if (this.client.getState() !== ClashClientState.Connected) return;
-      const current = this.pageShown && this.appForeground;
+      const current = this.pageShown && this.appForeground && this.toolsTabActive !== false;
       await this.client.request(current ? RpcMethod.SetLogObserver : RpcMethod.StopLogObserver);
     }).catch((): void => {
       // 订阅失败不输出可能包含端点或凭据的原始错误。
@@ -186,6 +188,8 @@ export struct LogsPage {
     return this.maskOn ? sanitizeLogPayload(localized) : localized;
   }
 
+  private nextLogId: number = 0;
+
   private onCoreMessage(result: RpcResult): void {
     if (!this.observing || result.method !== RpcMethod.SetLogObserver || !result.result) {
       return;
@@ -194,6 +198,7 @@ export struct LogsPage {
       const message = JSON.parse(result.result) as CoreLogMessage;
       const levelText: string = message.logLevel ?? message.type ?? 'info';
       const item: LogItem = {
+        id: ++this.nextLogId,
         level: this.normalizeLevel(levelText),
         time: this.messageTime(message.time),
         payload: message.payload ?? ''
@@ -287,7 +292,7 @@ export struct LogsPage {
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
         } else {
           List({ space: 4 }) {
-            ForEach(this.filteredItems(), (item: LogItem, index: number) => {
+            ForEach(this.filteredItems(), (item: LogItem) => {
               ListItem() {
                 Row({ space: 8 }) {
                   Text(item.level.toUpperCase()).fontSize(10).fontColor(this.colorForLevel(item.level)).width(56)
@@ -295,7 +300,7 @@ export struct LogsPage {
                   Text(this.displayPayload(item)).fontSize(12).layoutWeight(1).fontColor(this.colorForLevel(item.level))
                 }.padding({ left: 12, right: 12, top: 6, bottom: 6 }).width('100%')
               }
-            }, (item: LogItem, index: number) => `${item.time}-${index}`)
+            }, (item: LogItem) => String(item.id))
           }.layoutWeight(1).padding({ bottom: 24 }).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
         }
       }

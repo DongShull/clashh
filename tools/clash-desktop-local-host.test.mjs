@@ -161,6 +161,37 @@ test('cross-process style file lease blocks a concurrent starter before probe, i
   await a.service.destroy(); assert.equal(w.held.size, 0); assert.equal(w.fs.has(SOCKET), false);
 });
 
+
+test('destroy during pending init waits for owned startup, does not bind late or release another host', async () => {
+  const w = createWorld(), gate = defer(), a = w.newService('a'), b = w.newService('b', w.compileService());
+  const previous = a.vpn.init.bind(a.vpn); a.vpn.init = async () => { await previous(); await gate.promise; };
+  const starting = a.service.startService();
+  while (a.vpn.initCalls === 0) await tick();
+  const startResult = assert.rejects(starting, /启动已取消/);
+  const stopping = a.service.destroy();
+  await assert.rejects(b.service.startService(), /无法取得 RPC 宿主独占锁/);
+  assert.equal(w.stats.binds.length, 0);
+  gate.resolve(); await Promise.all([startResult,stopping]);
+  assert.equal(a.vpn.stopCalls,1); assert.equal(w.held.size,0);
+  const c=w.newService('c', w.compileService()); await c.service.startService();
+  await a.service.destroy(); assert.equal(a.vpn.stopCalls,1); assert.equal(w.active.has(SOCKET),true);
+  await c.service.destroy();
+});
+
+test('failed initialized host retires native core before giving a successor the lease', async () => {
+  const w=createWorld(), a=w.newService('a'), b=w.newService('b',w.compileService()), stopGate=defer();
+  const originalStop=a.vpn.stopVpn.bind(a.vpn); a.vpn.stopVpn=async()=>{await originalStop();await stopGate.promise;};
+  w.hooks.onRegister=()=>{throw Error('register failed');};
+  const starting=a.service.startService();const failed=assert.rejects(starting,/register failed/);
+  while(a.vpn.stopCalls===0) await tick();
+  await assert.rejects(b.service.startService(),/无法取得 RPC 宿主独占锁/);
+  stopGate.resolve();await failed;
+  w.hooks.onRegister=null;
+  const c=w.newService('c',w.compileService());await c.service.startService();
+  await a.service.destroy(); assert.equal(a.vpn.stopCalls,1);assert.equal(w.active.has(SOCKET),true);
+  await c.service.destroy();
+});
+
 test('listener close failure retains lease/socket/object for retry; inode replacement by a stranger is never unlinked', async () => {
   const w = createWorld(); const a = w.newService('a'); await a.service.startService();
   w.hooks.close = () => { throw new Error('close busy'); };
@@ -195,8 +226,12 @@ test('synchronous client cleanup error after listener close still removes own so
   const release = a.vpn.releaseClient; a.vpn.releaseClient = () => { throw new Error('release failed'); };
   await assert.rejects(a.service.destroy(), /release failed/);
   assert.equal(w.active.has(SOCKET), false); assert.equal(w.fs.has(SOCKET), false); assert.equal(w.held.size, 0);
-  assert.equal(a.vpn.stopCalls, 0, '同步清理异常不应伪装成 stopVpn 成功');
-  a.vpn.releaseClient = release; await a.service.destroy();
+  assert.equal(a.vpn.stopCalls, 1, 'client release failed but the actual stopVpn must still run while holding the lease');
+  a.vpn.releaseClient = release;
+  const b=w.newService('b'); await b.service.startService();
+  await a.service.destroy();
+  assert.equal(a.vpn.stopCalls,1,'stale retry must not stop successor');
+  assert.equal(w.active.has(SOCKET),true); await b.service.destroy();
   assert.equal(a.vpn.stopCalls, 1); assert.equal(w.held.size, 0); assert.equal(w.fs.has(LOCK), true);
 });
 

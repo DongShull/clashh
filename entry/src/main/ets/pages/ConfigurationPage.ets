@@ -295,28 +295,26 @@ export struct ConfigurationPage {
       this.onExternalImport();
       return;
     }
-    let allowInsecureHttp = false;
-    if (subscription) {
-      const urlInfo = inspectSubscriptionUrl(value);
-      if (!urlInfo.valid) {
-        if (!urlInfo.secure && urlInfo.host.length > 0) {
-          // http 只在用户明确确认风险后才放行，不做静默降级。
-          const riskConfirmed = await this.confirm(I18n.t('config_http_risk_import'));
-          if (!riskConfirmed) {
-            this.toast(I18n.t('config_import_cancelled'));
-            this.onExternalImport();
-            return;
-          }
-          allowInsecureHttp = true;
-        } else {
-          this.toast(urlInfo.reason);
-          this.onExternalImport();
-          return;
-        }
-      }
-    }
     this.loading = true;
     try {
+      let allowInsecureHttp = false;
+      if (subscription) {
+        const urlInfo = inspectSubscriptionUrl(value);
+        if (!urlInfo.valid) {
+          if (!urlInfo.secure && urlInfo.host.length > 0) {
+            // http 只在用户明确确认风险后才放行，不做静默降级。
+            const riskConfirmed = await this.confirm(I18n.t('config_http_risk_import'));
+            if (!riskConfirmed) {
+              this.toast(I18n.t('config_import_cancelled'));
+              return;
+            }
+            allowInsecureHttp = true;
+          } else {
+            this.toast(urlInfo.reason);
+            return;
+          }
+        }
+      }
       const repository = this.getRepository();
       const profile = subscription
         ? await repository.importFromUrl(value, allowInsecureHttp)
@@ -336,8 +334,11 @@ export struct ConfigurationPage {
   }
 
   async importFromFile(): Promise<void> {
+    if (this.loading) return;
+    this.loading = true;
     try {
-      const documentPicker = new picker.DocumentViewPicker();
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const documentPicker = new picker.DocumentViewPicker(ctx);
       const result = await documentPicker.select({ maxSelectNumber: 1 });
       if (result.length > 0) {
         const profile = await this.getRepository().importFromFile(result[0]);
@@ -348,6 +349,7 @@ export struct ConfigurationPage {
     } catch (e) {
       await this.showImportFailure(e as Error);
     } finally {
+      this.loading = false;
       this.onExternalImport();
     }
   }
@@ -681,29 +683,28 @@ export struct ConfigurationPage {
 
   async saveProfileMetadata(): Promise<void> {
     if (this.savingMetadata) return;
-    let allowInsecureHttp = false;
+    this.savingMetadata = true;
     const editing = this.editingProfile();
     const requestedUrl = this.editingUrl.trim();
     const urlChanged = editing !== undefined && editing.type === ProfileType.Remote &&
       requestedUrl !== (editing.url ?? '');
-    if (editing !== undefined && editing.type === ProfileType.Remote) {
-      const urlInfo = inspectSubscriptionUrl(this.editingUrl);
-      if (!urlInfo.valid) {
-        if (!urlInfo.secure && urlInfo.host.length > 0) {
-          const riskConfirmed = await this.confirm(I18n.t('config_http_risk_import'));
-          if (!riskConfirmed) {
-            this.toast(I18n.t('config_edit_cancelled'));
+    try {
+      let allowInsecureHttp = false;
+      if (editing !== undefined && editing.type === ProfileType.Remote) {
+        const urlInfo = inspectSubscriptionUrl(requestedUrl);
+        if (!urlInfo.valid) {
+          if (!urlInfo.secure && urlInfo.host.length > 0) {
+            if (!(await this.confirm(I18n.t('config_http_risk_import')))) {
+              this.toast(I18n.t('config_edit_cancelled'));
+              return;
+            }
+            allowInsecureHttp = true;
+          } else {
+            this.toast(urlInfo.reason);
             return;
           }
-          allowInsecureHttp = true;
-        } else {
-          this.toast(urlInfo.reason);
-          return;
         }
       }
-    }
-    this.savingMetadata = true;
-    try {
       await this.getRepository().updateMetadata(
         this.editingUid, this.editingName, this.editingUrl, this.editingDesc, allowInsecureHttp);
       this.profileChangeEpoch += 1;

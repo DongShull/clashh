@@ -27,6 +27,16 @@ import (
 // 内核生命周期
 // ---------------------------------------------------------------------------
 
+func safeResolve(promise *js.Promise, value any) {
+	defer func() { _ = recover() }()
+	promise.Resolve(value)
+}
+
+func safeReject(promise *js.Promise, err any) {
+	defer func() { _ = recover() }()
+	promise.Reject(err)
+}
+
 // initClash：初始化内核（设置 homeDir、版本）
 func initClash(env js.Env, this js.Value, args []js.Value) any {
 	if len(args) < 1 {
@@ -111,17 +121,17 @@ func getRuntimeIdentity(env js.Env, this js.Value, args []js.Value) any {
 func validateConfig(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(validateConfigResult(fmt.Errorf("缺少配置参数")))
+		safeResolve(promise, validateConfigResult(fmt.Errorf("缺少配置参数")))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	bytes := []byte(paramsString)
-	if nativeArgTooLarge(bytes) {
-		promise.Resolve(validateConfigResult(fmt.Errorf("配置参数过大")))
+	if nativeConfigTooLarge(bytes) {
+		safeResolve(promise, validateConfigResult(fmt.Errorf("配置参数过大")))
 		return promise
 	}
 	go func() {
-		promise.Resolve(handleValidateConfig(bytes))
+		safeResolve(promise, handleValidateConfig(bytes))
 	}()
 	return promise
 }
@@ -130,17 +140,17 @@ func validateConfig(env js.Env, this js.Value, args []js.Value) any {
 func updateConfig(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(updateConfigResult(fmt.Errorf("缺少配置参数")))
+		safeResolve(promise, updateConfigResult(fmt.Errorf("缺少配置参数")))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	bytes := []byte(paramsString)
-	if nativeArgTooLarge(bytes) {
-		promise.Resolve(updateConfigResult(fmt.Errorf("配置参数过大")))
+	if nativeConfigTooLarge(bytes) {
+		safeResolve(promise, updateConfigResult(fmt.Errorf("配置参数过大")))
 		return promise
 	}
 	go func() {
-		promise.Resolve(handleUpdateConfig(bytes))
+		safeResolve(promise, handleUpdateConfig(bytes))
 	}()
 	return promise
 }
@@ -174,17 +184,19 @@ func resetTraffic(env js.Env, this js.Value, args []js.Value) any {
 func changeProxy(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(changeProxyError("缺少切换参数"))
+		safeResolve(promise, changeProxyError("缺少切换参数"))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	if nativeArgTooLarge([]byte(paramsString)) {
-		promise.Resolve(changeProxyError("切换参数过大"))
+		safeResolve(promise, changeProxyError("切换参数过大"))
 		return promise
 	}
-	handleChangeProxy(paramsString, func(value string) {
-		promise.Resolve(value)
-	})
+	go func() {
+		handleChangeProxy(paramsString, func(value string) {
+			safeResolve(promise, value)
+		})
+	}()
 	return promise
 }
 
@@ -192,16 +204,16 @@ func changeProxy(env js.Env, this js.Value, args []js.Value) any {
 func asyncTestDelay(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(delayResult(-1))
+		safeResolve(promise, delayResult(-1))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	if nativeArgTooLarge([]byte(paramsString)) {
-		promise.Resolve(delayResult(-1))
+		safeResolve(promise, delayResult(-1))
 		return promise
 	}
 	handleAsyncTestDelay(paramsString, func(value string) {
-		promise.Resolve(value)
+		safeResolve(promise, value)
 	})
 	return promise
 }
@@ -238,12 +250,12 @@ func getExternalProviders(env js.Env, this js.Value, args []js.Value) any {
 func updateExternalProvider(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve("provider name required")
+		safeResolve(promise, "provider name required")
 		return promise
 	}
 	name, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
-	if !validNativeID(name) {
-		promise.Resolve("invalid provider name")
+	if !validProviderName(name) {
+		safeResolve(promise, "invalid provider name")
 		return promise
 	}
 	assertion := activeIdentityAssertion()
@@ -272,12 +284,14 @@ func getVersion(env js.Env, this js.Value, args []js.Value) any {
 	return fmt.Sprintf(`{"version":%q}`, Version)
 }
 
-// getMemory：获取 Go 内存占用（返回 Promise，与 d.ts 声明一致）
+// getMemory：获取 Go 内存占用（异步执行，避免 ReadMemStats STW 阻塞 JS 线程）
 func getMemory(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
-	handleGetMemory(func(value string) {
-		promise.Resolve(value)
-	})
+	go func() {
+		handleGetMemory(func(value string) {
+			safeResolve(promise, value)
+		})
+	}()
 	return promise
 }
 
@@ -376,7 +390,7 @@ func updateProvider(env js.Env, this js.Value, args []js.Value) any {
 		return promise
 	}
 	name, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
-	if !validNativeID(name) {
+	if !validProviderName(name) {
 		promise.Reject("供应商名称无效")
 		return promise
 	}
@@ -432,10 +446,10 @@ func updateDns(env js.Env, this js.Value, args []js.Value) any {
 	}
 	go func() {
 		if err := updateSystemDns(dnsList); err != nil {
-			promise.Reject(err.Error())
+			safeReject(promise, err.Error())
 			return
 		}
-		promise.Resolve(nil)
+		safeResolve(promise, nil)
 	}()
 	return promise
 }

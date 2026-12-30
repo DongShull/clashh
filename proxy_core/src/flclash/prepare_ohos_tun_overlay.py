@@ -226,6 +226,33 @@ func (e clashHProxyResolutionError) ClashHProxyHostResolution() {}
 """
 
 
+def mihomo_sing_tun_fd_ownership(source):
+    # Once l.tunIf is assigned, Listener.Close closes the duplicated TUN fd on
+    # any later startup failure. Tag that error so the outer caller never closes
+    # the same fd number a second time after reuse.
+    source = replace_once(source, """\tdefer func() {
+\t\tif err != nil {
+\t\t\tl.Close()
+\t\t\tl = nil
+\t\t}
+\t}()""", """\tdefer func() {
+\t\tif err != nil {
+\t\t\tif l.tunIf != nil {
+\t\t\t\terr = clashHTUNFDOwnedError{err: err}
+\t\t\t}
+\t\t\tl.Close()
+\t\t\tl = nil
+\t\t}
+\t}()""")
+    return source + """
+// Marks errors raised after Listener.tunIf assumed ownership of the TUN fd.
+type clashHTUNFDOwnedError struct { err error }
+func (e clashHTUNFDOwnedError) Error() string { return e.err.Error() }
+func (e clashHTUNFDOwnedError) Unwrap() error { return e.err }
+func (e clashHTUNFDOwnedError) ClashHTUNFDOwned() {}
+"""
+
+
 def materialize(gvisor_root, singtun_root, output_dir, mihomo_root=None):
     originals = (
         (gvisor_root / "pkg/tcpip/link/fdbased/endpoint.go", gvisor_endpoint),
@@ -236,6 +263,7 @@ def materialize(gvisor_root, singtun_root, output_dir, mihomo_root=None):
         originals += (
             (mihomo_root / "tunnel/tunnel.go", mihomo_tcp_probe),
             (mihomo_root / "component/dialer/dialer.go", mihomo_system_outbound_routing),
+            (mihomo_root / "listener/sing_tun/server.go", mihomo_sing_tun_fd_ownership),
         )
     replace = {}
     for original, transform in originals:

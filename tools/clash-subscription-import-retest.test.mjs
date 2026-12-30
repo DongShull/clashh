@@ -88,3 +88,14 @@ test('subscription progress indicator and label are horizontally centered togeth
  assert.match(row,/LoadingProgress\(\)/);
  assert.match(row,/justifyContent\(FlexAlign.Center\)/);
 });
+
+test('share authority separates @ in paths from SIP002 base64 slash in credentials',()=>{
+ const regular=model.parseShareLink('ss://aes-128-gcm:secret@host.invalid:443/path@label');
+ assert.equal(regular.host,'host.invalid');assert.equal(regular.port,'443');assert.equal(regular.path,'/path@label');
+ const encoded=Buffer.from('aes-128-gcm:密码￿').toString('base64');
+ assert.ok(encoded.includes('/'));
+ const sip=model.parseShareLink('ss://'+encoded+'@host.invalid:443/path@label');
+ assert.equal(sip.rawUserInfo,encoded);assert.equal(sip.host,'host.invalid');assert.equal(sip.path,'/path@label');
+ const vless=model.parseShareLink('vless://uuid@host.invalid:443/path@label');
+ assert.equal(vless.host,'host.invalid');assert.equal(vless.path,'/path@label');
+});

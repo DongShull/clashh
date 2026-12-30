@@ -61,6 +61,7 @@ export struct ConnectionsPage {
   @State kernelConnected: boolean = false;
   @State lastSuccessAt: number = 0;
   @StorageLink('ClashH.appForeground') @Watch('syncVisibility') appForeground: boolean = true;
+  @StorageLink('ClashH.toolsTabActive') @Watch('syncVisibility') toolsTabActive: boolean = true;
   private pageShown: boolean = false;
   @State reportPreview: string = '';
   @State reportBuilding: boolean = false;
@@ -76,7 +77,7 @@ export struct ConnectionsPage {
   }
 
   syncVisibility(): void {
-    if (this.pageShown && this.appForeground) {
+    if (this.pageShown && this.appForeground && this.toolsTabActive !== false) {
       if (this.timer < 0) {
         void this.refresh();
         this.timer = setInterval(() => { void this.refresh(); }, 1000);
@@ -402,7 +403,7 @@ export struct ConnectionsPage {
               ListItem() {
                 this.ConnectionRow(item)
               }
-            }, (item: ConnectionInfo) => item.id)
+            }, (item: ConnectionInfo) => `${item.id}:${item.upload}:${item.download}:${item.chains.join(',')}:${item.rule}`)
           }
         }
         .padding({ left: 12, right: 12, top: 12, bottom: 24 })
@@ -443,7 +444,7 @@ export struct ConnectionsPage {
           Text(check.label).fontSize(12).fontColor($r('sys.color.font_secondary')).width(96)
           Text(check.detail).fontSize(12).fontColor($r('sys.color.font_primary')).layoutWeight(1)
         }.width('100%')
-      }, (check: DiagCheck) => check.label)
+      }, (check: DiagCheck) => `${check.label}:${String(check.ok)}:${check.detail}`)
       if (this.checks.length === 0) {
         Text($r('app.string.diag_hint'))
           .fontSize(11).fontColor($r('sys.color.font_tertiary')).width('100%')

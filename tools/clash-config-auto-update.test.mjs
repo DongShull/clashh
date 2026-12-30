@@ -610,3 +610,14 @@ test('English UI hint and reset toast use English localized copy', async () => {
   assert.match(toasts.at(-1), /reset to off/);
   assert.equal(saved(fx).autoUpdate, false);
 });
+
+test('metadata edit preserves pin ordering and desktop override while resetting stale subscription authorization', async () => {
+  const fx=fixture({profiles:[{uid:'p',name:'P',type:'remote',url:'https://example.invalid/old',
+    autoUpdate:true,file:'p.yaml',updated:1,pinnedAt:1234,desktopRuleOverride:'fixture'}]});
+  await fx.repo.updateMetadata('p','Renamed','https://example.invalid/new','notes',false);
+  const updated=saved(fx,'p');
+  assert.equal(updated.name,'Renamed');
+  assert.equal(updated.pinnedAt,1234);
+  assert.equal(updated.desktopRuleOverride,'fixture');
+  assert.equal(updated.autoUpdate,false);
+});

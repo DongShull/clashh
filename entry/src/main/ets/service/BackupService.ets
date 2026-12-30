@@ -1,5 +1,5 @@
 // 本机加密备份：只使用系统选择器，不联网、不恢复 VPN 意图或流量账本。
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -11,7 +11,7 @@ import { VpnControlService } from './VpnControlService';
 import { VpnSessionStore } from './VpnSessionStore';
 import { isOwnVpnActive } from './VpnNetworkStatus';
 import { awaitWarmUp, resetWarmUp } from './CoreSession';
-import { inspectConfigContent } from './ProfileInput';
+import { inspectConfigContentAsync } from './ProfileInput';
 
 export interface BackupDocument {
   version: number;
@@ -87,10 +87,8 @@ export class BackupService {
     if (!validBackupPassword(password)) throw new Error('backup_password_rule');
     const doc: BackupDocument = { version: 1, createdAt: Date.now(),
       profiles: await new ProfileRepository(this.context).snapshotForBackup(BACKUP_MAX_PAYLOAD), settings: await this.settings() };
-    this.validate(doc);
-    const plain = new util.TextEncoder().encodeInto(JSON.stringify(doc));
+    const plain = await this.validate(doc);
     try {
-      if (!backupPayloadFits(plain.byteLength)) throw new Error('backup_too_large');
       return await sealBackup(plain, password);
     } finally { plain.fill(0); }
   }
@@ -100,7 +98,8 @@ export class BackupService {
     const plain = await openBackup(bytes, password);
     try {
       const doc = JSON.parse(util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(plain)) as BackupDocument;
-      this.validate(doc);
+      const checked = await this.validate(doc);
+      checked.fill(0);
       return doc;
     } catch (error) {
       // 校验得出的超限是明确错误，不能被 JSON 解码的兜底误报为格式损坏。
@@ -115,23 +114,36 @@ export class BackupService {
     try { return encoded.byteLength; } finally { encoded.fill(0); }
   }
 
-  private validate(doc: BackupDocument): void {
+  private async validate(doc: BackupDocument): Promise<Uint8Array> {
     if (!doc || doc.version !== 1 || !validBackupTimestamp(doc.createdAt) || !validBackupSettings(doc.settings) ||
       !doc.profiles || !Array.isArray(doc.profiles.entries) || doc.profiles.entries.length === 0 ||
       doc.profiles.entries.length > BACKUP_MAX_PROFILES) throw new Error('backup_invalid');
     const seen = new Set<string>();
+    const encoder = new util.TextEncoder();
     for (const entry of doc.profiles.entries) {
       if (!entry || !validBackupProfile(entry.profile) || !validBackupUid(entry.profile.uid) || seen.has(entry.profile.uid) ||
         typeof entry.content !== 'string' ||
-        this.encodedLength(entry.content) > BACKUP_MAX_PROFILE_BYTES || !inspectConfigContent(entry.content).valid) throw new Error('backup_invalid');
+        this.encodedLength(entry.content) > BACKUP_MAX_PROFILE_BYTES || !(await inspectConfigContentAsync(entry.content)).valid) throw new Error('backup_invalid');
       seen.add(entry.profile.uid);
     }
     if (typeof doc.profiles.current !== 'string') throw new Error('backup_invalid');
     if (doc.profiles.current !== '' && !seen.has(doc.profiles.current)) throw new Error('backup_invalid');
-    const bytes = new util.TextEncoder().encodeInto(JSON.stringify(doc));
+    const bytes = encoder.encodeInto(JSON.stringify(doc));
+    if (!backupPayloadFits(bytes.byteLength)) {
+      bytes.fill(0);
+      throw new Error('backup_too_large');
+    }
+    return bytes;
+  }
+
+  private applyRestoredTheme(theme: string): void {
     try {
-      if (!backupPayloadFits(bytes.byteLength)) throw new Error('backup_too_large');
-    } finally { bytes.fill(0); }
+      let mode: ConfigurationConstant.ColorMode;
+      if (theme === 'dark') mode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      else if (theme === 'light') mode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      else mode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+      this.context.getApplicationContext().setColorMode(mode);
+    } catch (_) {}
   }
 
   private async assertOffline(): Promise<void> {
@@ -141,9 +153,10 @@ export class BackupService {
   }
 
   async restore(doc: BackupDocument, replace: boolean): Promise<void> {
-    this.validate(doc);
+    (await this.validate(doc)).fill(0);
     if (!beginProfileRestore()) throw new Error('backup_busy');
     try {
+      await VpnControlService.waitForProfileRestoreIdle();
       await awaitWarmUp();
       await this.assertOffline();
       const oldSettings = await this.settings();
@@ -166,6 +179,9 @@ export class BackupService {
           } catch (_) { throw new Error('backup_settings_rollback_failed'); }
         }
         throw error as Error;
+      }
+      if (replace && extraOfflineGuard === null) {
+        this.applyRestoredTheme(doc.settings.theme);
       }
       resetWarmUp();
     } finally { endProfileRestore(); }

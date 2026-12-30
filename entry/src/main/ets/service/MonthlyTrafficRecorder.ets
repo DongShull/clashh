@@ -375,7 +375,8 @@ export class MonthlyTrafficAccumulator {
     if (resolution.rolledForward) {
       this.month = resolution.month;
       this.rows = [];
-      if (this.previous) {
+      this.gaps = [];
+      if (this.previous && this.pendingGapFromMonth.length === 0) {
         this.pendingGapFromMonth = resolution.previousMonth;
       }
     } else if (!isMonthKey(this.month)) {
@@ -526,7 +527,7 @@ export class MonthlyTrafficRecorder {
   private readonly ledger: MonthlyTrafficAccumulator = new MonthlyTrafficAccumulator();
   private readonly path: string;
   private loaded: boolean = false;
-  private loading: boolean = false;
+  private loadingPromise: Promise<void> | null = null;
   private loadAttempts: number = 0;
   private loadRetryTimer: number = -1;
   /** 账本曾读失败时暂存显式基线，读取成功后回放，保证不因读错误丢账。 */
@@ -534,59 +535,106 @@ export class MonthlyTrafficRecorder {
   private pending: string = '';
   private writing: Promise<void> | null = null;
   private writeTimer: number = -1;
+  private suspended: boolean = false;
+  private disposed: boolean = false;
 
   constructor(context: common.Context) {
     this.path = context.filesDir + FILE_NAME;
   }
 
+  /** 普通断开时挂起定时器并暂停重试，但保留实例供扩展保活期内重连复用。 */
+  suspend(): void {
+    this.suspended = true;
+    this.cancelScheduledWrite();
+    if (this.loadRetryTimer >= 0) {
+      clearTimeout(this.loadRetryTimer);
+      this.loadRetryTimer = -1;
+    }
+  }
+
+  /** 扩展最终销毁时调用：永久停用，防止任何后续回调再挂定时器。 */
+  dispose(): void {
+    this.disposed = true;
+    this.suspended = true;
+    this.cancelScheduledWrite();
+    if (this.loadRetryTimer >= 0) {
+      clearTimeout(this.loadRetryTimer);
+      this.loadRetryTimer = -1;
+    }
+  }
+
   async load(): Promise<void> {
-    if (this.loaded || this.loading) {
+    if (this.disposed) {
       return;
     }
-    this.loading = true;
+    this.suspended = false;
+    if (this.pending) {
+      this.scheduleWrite(WRITE_COALESCE_MS);
+    }
+    if (this.loaded) {
+      return;
+    }
+    if (this.loadingPromise !== null) {
+      await this.loadingPromise;
+      return;
+    }
+    let needsRetry: boolean = false;
+    const task: Promise<void> = (async (): Promise<void> => {
+      try {
+        const saved = await readSaved(this.path);
+        if (saved) {
+          this.ledger.restore({ month: saved.month, rows: saved.rows, gaps: saved.gaps });
+        }
+        this.loaded = true;
+        this.loadAttempts = 0;
+        if (this.loadRetryTimer >= 0) {
+          clearTimeout(this.loadRetryTimer);
+          this.loadRetryTimer = -1;
+        }
+        const pending: PendingMonthlyBegin | null = this.pendingBegin;
+        this.pendingBegin = null;
+        if (pending && !this.disposed && this.ledger.begin(pending.profileId, pending.counters, pending.at)) {
+          this.markDirty(pending.at);
+        }
+      } catch (_) {
+        this.loadAttempts += 1;
+        console.warn('[MonthlyTrafficRecorder] 本月流量账本暂不可读取（第 ' + String(this.loadAttempts) +
+          ' 次），保留原文件，未以零账本覆盖');
+        if (this.loadAttempts >= MAX_LOAD_ATTEMPTS) {
+          needsRetry = !(await this.quarantineUnreadable());
+        } else {
+          needsRetry = true;
+        }
+      }
+    })();
+    this.loadingPromise = task;
     try {
-      const saved = await readSaved(this.path);
-      if (saved) {
-        this.ledger.restore({ month: saved.month, rows: saved.rows, gaps: saved.gaps });
-      }
-      this.loaded = true;
-      this.loadAttempts = 0;
-      if (this.loadRetryTimer >= 0) {
-        clearTimeout(this.loadRetryTimer);
-        this.loadRetryTimer = -1;
-      }
-      const pending: PendingMonthlyBegin | null = this.pendingBegin;
-      this.pendingBegin = null;
-      if (pending && this.ledger.begin(pending.profileId, pending.counters, pending.at)) {
-        this.markDirty(pending.at);
-      }
-    } catch (_) {
-      this.loadAttempts += 1;
-      console.warn('[MonthlyTrafficRecorder] 本月流量账本暂不可读取（第 ' + String(this.loadAttempts) +
-        ' 次），保留原文件，未以零账本覆盖');
-      if (this.loadAttempts >= MAX_LOAD_ATTEMPTS) {
-        await this.quarantineUnreadable();
-      } else {
-        this.scheduleLoadRetry();
-      }
+      await task;
     } finally {
-      this.loading = false;
+      if (this.loadingPromise === task) {
+        this.loadingPromise = null;
+      }
+    }
+    if (needsRetry && !this.disposed && !this.suspended) {
+      this.scheduleLoadRetry();
     }
   }
 
   /**
    * 连续多次读失败才视为损坏：把原文件改名备份（不删除、不覆盖），
-   * 然后以空账本继续，避免一个坏文件永久停记账；rename 也失败时继续重试。
+   * 然后以空账本继续，避免一个坏文件永久停记账；rename 也失败时返回 false 交由调用方重试。
    */
-  private async quarantineUnreadable(): Promise<void> {
+  private async quarantineUnreadable(): Promise<boolean> {
     const backup: string = this.path + '.corrupt.' + String(Date.now());
     try {
       await fileIo.rename(this.path, backup);
     } catch (_) {
       console.warn('[MonthlyTrafficRecorder] 损坏账本备份失败，继续保留原文件并重试读取');
       this.loadAttempts = 0;
-      this.scheduleLoadRetry();
-      return;
+      return false;
+    }
+    if (this.disposed) {
+      return true;
     }
     console.warn('[MonthlyTrafficRecorder] 账本连续不可读，已备份到 ' + backup + ' 并以空账本继续');
     this.loadAttempts = 0;
@@ -594,13 +642,14 @@ export class MonthlyTrafficRecorder {
     this.loaded = true;
     const pending: PendingMonthlyBegin | null = this.pendingBegin;
     this.pendingBegin = null;
-    if (pending && this.ledger.begin(pending.profileId, pending.counters, pending.at)) {
+    if (pending && !this.disposed && this.ledger.begin(pending.profileId, pending.counters, pending.at)) {
       this.markDirty(pending.at);
     }
+    return true;
   }
 
   private scheduleLoadRetry(): void {
-    if (this.loaded || this.loading || this.loadRetryTimer >= 0) {
+    if (this.loaded || this.loadingPromise !== null || this.disposed || this.suspended || this.loadRetryTimer >= 0) {
       return;
     }
     this.loadRetryTimer = setTimeout(() => {
@@ -610,9 +659,16 @@ export class MonthlyTrafficRecorder {
   }
 
   begin(profileId: string, counters: TrafficCounters | null, at: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.suspended = false;
+    if (this.pending) {
+      this.scheduleWrite(WRITE_COALESCE_MS);
+    }
     if (!this.loaded) {
       this.pendingBegin = { profileId: profileId, counters: counters, at: at };
-      if (!this.loading) {
+      if (this.loadingPromise === null) {
         void this.load();
       }
       return;
@@ -623,7 +679,7 @@ export class MonthlyTrafficRecorder {
   }
 
   observe(profileId: string, counters: TrafficCounters, at: number): void {
-    if (!this.loaded) {
+    if (this.disposed || !this.loaded) {
       // 账本不可读期间不写零；基线保存在 pendingBegin/内存里，读取成功后的首个增量会补记
       // （同月补记，跨月则记为 gap）。
       return;
@@ -638,7 +694,7 @@ export class MonthlyTrafficRecorder {
   }
 
   private markDirty(at: number): void {
-    if (!this.loaded) {
+    if (this.disposed || !this.loaded) {
       return;
     }
     const snapshot: MonthlyTrafficSnapshot = this.ledger.snapshot(at);
@@ -650,7 +706,7 @@ export class MonthlyTrafficRecorder {
   }
 
   private scheduleWrite(delayMs: number): void {
-    if (this.writeTimer >= 0 || this.writing) {
+    if (this.disposed || this.suspended || this.writeTimer >= 0 || this.writing) {
       return;
     }
     this.writeTimer = setTimeout(() => {
@@ -711,7 +767,7 @@ export class MonthlyTrafficRecorder {
     } finally {
       this.writing = null;
     }
-    if (failed && this.pending) {
+    if (failed && this.pending && !this.disposed && !this.suspended) {
       this.scheduleWrite(WRITE_RETRY_MS);
     }
   }

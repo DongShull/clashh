@@ -24,6 +24,7 @@ import (
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
+	"golang.org/x/sys/unix"
 )
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,7 @@ func handleShutdown() bool {
 	StopTun()
 	handleStopLog()
 	executor.Shutdown()
+	handleClearRequestList()
 	// 停止后不再有“当前生效配置”，清空身份并拒绝旧 token 的写操作；token 序号保持递增不复用。
 	activeRuntimeIdentity.clear()
 	isInit = false
@@ -85,8 +87,17 @@ func StartTUN(fd int) bool {
 		log.Warnln("TUN fd 无效(%d)，拒绝启动 TUN", fd)
 		return false
 	}
+	// 复制独立 FD 交由 Go 内核托管，避免 vpnConnection.destroy() 提前关闭原 fd
+	// 后系统复用了同一描述符编号、晚到的 tun.Close() 误关新描述符。
+	dupFd, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		log.Errorln("复制 TUN fd(%d) 失败: %v", fd, err)
+		return false
+	}
 
 	tunLock.Lock()
+	oldListener := tunListener
+	tunListener = nil
 	tunGeneration++
 	generation := tunGeneration
 	tunStartupState = "starting"
@@ -96,9 +107,12 @@ func StartTUN(fd int) bool {
 	} else {
 		tunprobe.Begin()
 	}
+	StartKeepalive()
 	tunLock.Unlock()
 
-	StartKeepalive()
+	if oldListener != nil {
+		_ = oldListener.Close()
+	}
 
 	options := LC.Tun{}
 	if cfg != nil {
@@ -107,8 +121,9 @@ func StartTUN(fd int) bool {
 	log.Infoln("TUN 启动参数: device=%s stack=%s dnsHijack=%v mtu=%d", options.Device, options.Stack, options.DNSHijack, options.MTU)
 
 	go func() {
-		tun, err := tuncore.Start(fd, options)
+		tun, err := tuncore.Start(dupFd, options)
 		if err != nil {
+			closeUnownedTUNFD(dupFd, err, unix.Close)
 			log.Errorln("启动 TUN 失败: %v", err)
 			tunLock.Lock()
 			if tunGeneration == generation {
@@ -123,14 +138,14 @@ func StartTUN(fd int) bool {
 		if tunGeneration != generation {
 			tunLock.Unlock()
 			_ = tun.Close()
-			log.Warnln("TUN 启动完成时已停止，释放 fd=%d", fd)
+			log.Warnln("TUN 启动完成时已停止，释放 fd=%d", dupFd)
 			return
 		}
 		tunListener = tun
 		tunStartupState = "ready"
 		state.CurrentState.TunIp = state.DefaultIpv4Address
 		tunLock.Unlock()
-		log.Infoln("TUN 隧道已启动，fd=%d", fd)
+		log.Infoln("TUN 隧道已启动，fd=%d", dupFd)
 	}()
 	return true
 }
@@ -143,9 +158,8 @@ func StopTun() {
 	tunListener = nil
 	tunStartupState = "idle"
 	tunprobe.Clear()
+	StopKeepalive() // serialized with StartTUN so an old stop cannot kill new keepalive
 	tunLock.Unlock()
-
-	StopKeepalive()
 
 	if listener != nil {
 		_ = listener.Close()
@@ -297,7 +311,9 @@ func handleUpdateProvider(name string, identity IdentityAssertion) error {
 // 日志
 // ---------------------------------------------------------------------------
 
-const maxRequestList = 1000
+const (
+	maxRequestList = 1000
+)
 
 var (
 	logCallbackLock sync.Mutex
@@ -305,23 +321,46 @@ var (
 	logGeneration   uint64
 	bufferedLogs    = newLogRing()
 
-	requestList []statistic.Tracker
-	requestLock sync.RWMutex
+	// 环形缓冲区只保留轻量 TrackerInfo，不钉住已关闭连接的 C.Conn / TLS 缓冲。
+	requestRing  [maxRequestList]*statistic.TrackerInfo
+	requestHead  int
+	requestCount int
+	requestLock  sync.RWMutex
 )
 
 func init() {
 	statistic.DefaultRequestNotify = func(tracker statistic.Tracker) {
-		if info := tracker.Info(); info != nil && info.Metadata != nil && info.Metadata.Type == C.TUN {
+		info := tracker.Info()
+		if info == nil {
+			return
+		}
+		if info.Metadata != nil && info.Metadata.Type == C.TUN {
 			tcp := info.Metadata.NetWork == C.TCP
 			tunprobe.Established(tcp, info.Metadata.DstPort)
 		}
 		requestLock.Lock()
-		defer requestLock.Unlock()
-		requestList = append(requestList, tracker)
-		if len(requestList) > maxRequestList {
-			requestList = append([]statistic.Tracker(nil), requestList[len(requestList)-maxRequestList:]...)
+		if requestCount < maxRequestList {
+			requestRing[(requestHead+requestCount)%maxRequestList] = info
+			requestCount++
+		} else {
+			requestRing[requestHead] = info
+			requestHead = (requestHead + 1) % maxRequestList
 		}
+		requestLock.Unlock()
 	}
+}
+
+func snapshotRequestInfos() []*statistic.TrackerInfo {
+	requestLock.RLock()
+	defer requestLock.RUnlock()
+	if requestCount == 0 {
+		return []*statistic.TrackerInfo{}
+	}
+	out := make([]*statistic.TrackerInfo, requestCount)
+	for i := 0; i < requestCount; i++ {
+		out[i] = requestRing[(requestHead+i)%maxRequestList]
+	}
+	return out
 }
 
 // Only sample the request list the app already maintains, limiting counts to
@@ -329,8 +368,8 @@ func init() {
 func sampleTunPayload(since time.Time) (totals tunprobe.PayloadTotals) {
 	requestLock.RLock()
 	defer requestLock.RUnlock()
-	for _, tracker := range requestList {
-		info := tracker.Info()
+	for i := 0; i < requestCount; i++ {
+		info := requestRing[(requestHead+i)%maxRequestList]
 		if info == nil || info.Metadata == nil || info.Metadata.Type != C.TUN || info.Start.Before(since) {
 			continue
 		}
@@ -415,15 +454,19 @@ func handleDrainLogs(maxItems, maxBytes int) string {
 }
 
 func handleGetRequestList() string {
-	requestLock.RLock()
-	defer requestLock.RUnlock()
-	data, _ := json.Marshal(requestList)
+	// 仅在 RLock 下拷贝轻量指针切片，Marshal 在锁外完成，避免阻塞新连接入队。
+	snapshot := snapshotRequestInfos()
+	data, _ := json.Marshal(snapshot)
 	return string(data)
 }
 
 func handleClearRequestList() {
 	requestLock.Lock()
-	requestList = nil
+	for i := 0; i < requestCount; i++ {
+		requestRing[(requestHead+i)%maxRequestList] = nil
+	}
+	requestHead = 0
+	requestCount = 0
 	requestLock.Unlock()
 }
 

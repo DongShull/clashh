@@ -249,9 +249,9 @@ test('desktop entry replaces only the 2in1 route and leaves mobile VPN preview p
   assert.match(entry, /setCorePreviewConnector\(null\);[\s\S]*?desktopCore\.dispose\([^)]*\)/);
   assert.match(entry, /this\.mainWindow\.maximize\(\)\.catch/);
   const session = read('service/CoreSession.ets');
-  assert.match(session, /if \(desktopPreviewConnector !== null\) \{[\s\S]*?await desktopPreviewConnector\(client, context\);[\s\S]*?finally \{\s*previewStart = null;/);
+  assert.match(session, /if \(desktopPreviewConnector !== null\) \{[\s\S]*?await desktopPreviewConnector\(client, context\);[\s\S]*?finally \{\s*if \(epoch === previewEpoch\) previewStart = null;/);
   assert.match(session, /const want: Want = \{[\s\S]*?abilityName: 'ClashVpnAbility',[\s\S]*?previewOnly: true/);
-  assert.match(session, /await vpnExtension\.startVpnExtensionAbility\(want\);[\s\S]*?await connectCore\(client, context\)/);
+  assert.match(session, /await vpnExtension\.startVpnExtensionAbility\(want\);[\s\S]*?await connectCore\(client, context, deadline\)/);
   assert.match(read('../../../../entry/src/main/resources/base/profile/main_pages.json'), /"pages\/DesktopShell"/);
 });
 

@@ -81,6 +81,8 @@ export struct HomePage {
   @StorageProp('ClashH.autoCheckExitIp') @Watch('onAutoCheckChanged') autoCheckExitIp: boolean = false;
   private checker: ExitChecker = new ExitChecker();
   @State private ipResult: ExitCheckState = new ExitCheckState();
+  private routeUpdateSeq: number = 0;
+  private isMounted: boolean = false;
   @State private ipExpanded: boolean = false;
   @State private quickProbe: HomeQuickProbeState = { key: '', name: '', group: '', state: 'unknown', value: -1 };
   private runQuickProbe: (key: string) => void = () => {};
@@ -103,20 +105,36 @@ export struct HomePage {
   };
 
   aboutToAppear(): void {
+    this.isMounted = true;
     this.checker.onChange = (result: ExitCheckState) => {
+      if (!this.isMounted) return;
+      const bothIdle = !result.busy && !result.failed && result.info === undefined &&
+        result.checked.length === 0 && !result.backup && !this.ipResult.busy && !this.ipResult.failed &&
+        this.ipResult.info === undefined && this.ipResult.checked.length === 0 && !this.ipResult.backup;
+      if (bothIdle) return;
       this.ipResult = result;
       // 检测开始时展开，出口重置时收起。结果返回时保留用户刚选择的展开状态。
       if (result.busy) this.ipExpanded = true;
       else if (!result.info && !result.failed) this.ipExpanded = false;
     };
+    this.checker.reset();
     this.vm.onStateChange = (s: HomeState) => {
       if (s.connected !== this.state.connected) this.checker.reset();
       // 错误属于发起连接时的配置；删除/切换后不能继续显示旧配置的失败。
       if (s.connected || s.currentProfile !== this.state.currentProfile || s.currentProfile.length === 0) this.connectError = '';
+      const nextChecking = s.checking ?? false;
+      if (s.connected === this.state.connected &&
+        nextChecking === this.state.checking &&
+        s.currentProfile === this.state.currentProfile &&
+        s.currentNode === this.state.currentNode &&
+        s.version === this.state.version && s.up === this.state.up && s.down === this.state.down &&
+        s.upTotal === this.state.upTotal && s.downTotal === this.state.downTotal) {
+        return;
+      }
       this.state = {
         connected: s.connected, connecting: this.state.connecting,
         // 未知/核对中必须一路透传：不能把 checking 丢掉后显示成「已连接」或「未连接」。
-        checking: s.checking ?? false,
+        checking: nextChecking,
         up: s.up, down: s.down, upTotal: s.upTotal, downTotal: s.downTotal,
         currentNode: s.currentNode, currentProfile: s.currentProfile, version: s.version
       };
@@ -180,7 +198,10 @@ export struct HomePage {
   }
 
   aboutToDisappear(): void {
+    this.isMounted = false;
+    this.routeUpdateSeq++;
     this.checker.reset();
+    this.vm.onStateChange = null;
     this.stopVisibleUpdates();
   }
 
@@ -441,16 +462,28 @@ export struct HomePage {
         currentProfile: this.state.currentProfile,
         onGoConfig: () => this.onGoConfig(),
         onSelected: () => {
-          if (this.state.connected && !this.state.connecting && !this.reconnecting) {
-            this.checker.onNodeChanged(this.autoCheckExitIp, I18n.t('ip_lang') === 'en');
-          }
+          // syncViewState publishes the route first. Schedule the check after its queued
+          // state mutation, otherwise that route's checker.reset() cancels our own timer.
+          const seq: number = this.routeUpdateSeq;
+          Promise.resolve().then((): void => {
+            if (!this.isMounted || seq !== this.routeUpdateSeq) return;
+            if (this.state.connected && !this.state.connecting && !this.reconnecting) {
+              this.checker.onNodeChanged(this.autoCheckExitIp, I18n.t('ip_lang') === 'en');
+            }
+          });
         },
         onRoute: (exit: string, mode: string, key: string) => {
-          if (this.routeKey !== key) this.checker.reset();
-          backgroundKeeper.setExit(exit);
-          this.routeExit = exit;
-          this.routeMode = mode;
-          this.routeKey = key;
+          const seq: number = ++this.routeUpdateSeq;
+          // HomeProxySection.aboutToAppear/onActiveChanged 会同步触发 onRoute；
+          // 推迟到微任务更新 @State 与重置 ipResult，避免渲染期修改状态触发 ArkUI 报错。
+          Promise.resolve().then((): void => {
+            if (!this.isMounted || seq !== this.routeUpdateSeq) return;
+            backgroundKeeper.setExit(exit);
+            if (this.routeKey !== key) this.checker.reset();
+            this.routeExit = exit;
+            this.routeMode = mode;
+            this.routeKey = key;
+          });
         },
         onQuickProbeChange: (probe: HomeQuickProbeState, run: (key: string) => void) => {
           this.quickProbe = probe;

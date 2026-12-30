@@ -36,7 +36,7 @@ HarmonyOS NEXT 沙箱**禁止普通应用 fork/exec 自带 ELF 二进制**，
 
 1. 使用 go-ohos（项目锁定的社区移植版）交叉编译到鸿蒙（目标为 openharmony/arm64）；
 2. 本轮实际采用并验证的构建配方：`GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1`、OHOS clang（`--target=aarch64-linux-ohos`
-   + sysroot）、`-buildmode=c-shared`、`-tags "ohos with_gvisor"`、`-gcflags="all=-N -l"`；
+   + sysroot）、`-buildmode=c-shared`、`-tags "ohos with_gvisor"`、默认 Go 优化与内联、`-ldflags "-s -w"`；
 3. 产出 `libflclash.so`，放入 `proxy_core/libs/arm64-v8a/`；
 4. 通过 ohos-napi 由 Go 动态库直接导出 NAPI 给 ArkTS。
 

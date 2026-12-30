@@ -72,7 +72,7 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 | CC | OHOS clang，`--target=aarch64-linux-ohos`，sysroot 指向 NDK |
 | 构建模式 | `-buildmode=c-shared` |
 | 构建标签 | `-tags "ohos with_gvisor"` |
-| 调试信息 | `-gcflags="all=-N -l"`，不 strip |
+| 优化与符号 | 默认 Go 优化与内联，`-trimpath -buildvcs=false -ldflags "-s -w"` |
 | 输出 | `proxy_core/libs/arm64-v8a/libflclash.so` |
 
 说明：

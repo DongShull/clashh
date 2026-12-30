@@ -86,7 +86,7 @@ export GO_OHOS=/path/to/go-ohos
 | CGO | `CGO_ENABLED=1`，CC 为 OHOS clang（`--target=aarch64-linux-ohos` + sysroot） |
 | 构建模式 | `-buildmode=c-shared` |
 | 构建标签 | `-tags "ohos with_gvisor"` |
-| 调试信息 | `-gcflags="all=-N -l"`，不 strip |
+| 优化与符号 | 启用默认编译优化，`-trimpath -buildvcs=false -ldflags "-s -w"` |
 
 构建完成后按下方方法核对内核产物及 HAP 引用，VPN/TUN 功能还需在目标设备上测试。
 
@@ -101,7 +101,7 @@ nm -D --defined-only proxy_core/libs/arm64-v8a/libflclash.so | grep InitializeMo
 NAPI 方法名（如 `startListener`、`stopListener`、`setFdMap`、`startTun`）通过 JS 入口注册，
 通常不体现为 ELF 动态符号，因此以 `InitializeModule` 与 `go version -m` 的构建元数据为准。
 如需确认 HAP 内实际引用的内核，用 `unzip -l` 检查 `libs/arm64-v8a/libflclash.so`，并用
-`unzip -p` 取出后比较 BuildID / `go version -m`；hvigor 可能 strip 产物，sha256 与本地未 strip
+`unzip -p` 取出后比较 BuildID / `go version -m`；hvigor 可能 strip 产物，sha256 与本地发布
 文件不同不代表是不同构建。
 
 ## 升级内核
@@ -149,4 +149,4 @@ python3 scripts/check-desktop-native-artifact.py
 缺少产物、指纹不匹配、缺少关键桥方法注册字符串时均失败。
 这不是完整 ABI 检验，不替代原生桥回归与目标设备测试。`--record` 仅限确认由当前源代码构建后使用。
 侧车 manifest 与库均在被忽略的 `proxy_core/libs/`，其他开发机必须重新构建。
-最终 HAP 内的 strip 产物按 BuildID/Go 构建元数据核验，不要求和未 strip 库哈希相同。
+最终 HAP 内的 strip 产物按 BuildID/Go 构建元数据核验，不要求和本地发布库哈希相同。

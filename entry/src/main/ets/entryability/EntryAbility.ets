@@ -14,6 +14,7 @@ import {
   Want
 } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { connection, vpnExtension } from '@kit.NetworkKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
@@ -92,6 +93,7 @@ export default class EntryAbility extends UIAbility {
   private vpnNetConnection?: connection.NetConnection;
   private vpnObserver?: vpnExtension.VpnObserver;
   private vpnAuthCallback?: (granted: boolean) => void;
+  private cardToggleInFlight: boolean = false;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'onCreate lastExitReason=%{public}d', launchParam.lastExitReason);
@@ -101,7 +103,8 @@ export default class EntryAbility extends UIAbility {
     I18n.init(this.context.resourceManager);
     AppStorage.setOrCreate<number>('ClashH.localeEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
-    AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
+    // 卡片 call 冷启动不会走 onForeground/onBackground，默认按后台处理，窗口进入前台后再置 true。
+    AppStorage.setOrCreate<boolean>('ClashH.appForeground', false);
     AppStorage.setOrCreate<number>('ClashH.networkLossEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', 0);
     if (want.uri) externalImportInbox.offer(want.uri);
@@ -141,9 +144,22 @@ export default class EntryAbility extends UIAbility {
       desktopCore.setFinalTrafficSample(async (): Promise<void> => { await desktopTrafficLedger.finalSampleBeforeDisconnect(); });
       return;
     }
+    this.applySavedMobileTheme();
     this.startVpnNetworkObserver();
     this.registerContinuousTaskObserver();
     this.registerVpnAuthorizationObserver();
+  }
+
+  /** Privacy-accepted mobile startup only; desktop owns a separate appearance preference. */
+  private applySavedMobileTheme(): void {
+    try {
+      const store = preferences.getPreferencesSync(this.context, { name: 'clashh_settings' });
+      const theme = String(store.getSync('theme', 'auto'));
+      let mode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+      if (theme === 'dark') mode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      else if (theme === 'light') mode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      this.context.getApplicationContext().setColorMode(mode);
+    } catch (_) { /* preserve system theme if local preference is unreadable */ }
   }
 
   /**
@@ -218,6 +234,7 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(0x0000, TAG, '注销卡片命令失败: %{public}s', (error as Error).message);
     }
     if (this.privacyBusinessStarted) backgroundKeeper.dispose();
+    VpnControlService.cancelPendingRelease();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -380,7 +397,16 @@ export default class EntryAbility extends UIAbility {
     // 官方建议：前台不希望出现长时任务通知时，把申请推迟到 onBackground。
     // 前台进程本来不会被挂起，不需要保活；只有真正退到后台才申请。
     void (async (): Promise<void> => {
+      if (VpnControlService.isConnecting() || VpnControlService.isReleasing()) {
+        return;
+      }
       if (await VpnControlService.isConnected()) {
+        if (AppStorage.get<boolean>('ClashH.appForeground') === true) {
+          return;
+        }
+        if (VpnControlService.isConnecting() || VpnControlService.isReleasing()) {
+          return;
+        }
         await backgroundKeeper.start(this.context, true);
       }
     })().catch((error: Error) => {
@@ -474,6 +500,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async runCardToggle(context: common.UIAbilityContext): Promise<void> {
+    if (this.cardToggleInFlight) {
+      return;
+    }
+    this.cardToggleInFlight = true;
+    VpnControlService.cancelPendingRelease();
     try {
       // 先推一个纯 busy 标记（不读文件、不发 RPC），让卡片在几十毫秒内就有反馈；
       // 之后再走完整回刷，把节点/状态补齐。
@@ -482,7 +513,7 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.error(0x0000, TAG, '卡片切换 VPN 失败: %{public}s', (error as Error).message);
     } finally {
-      await refreshAllCards(context, false);
+      try { await refreshAllCards(context, false); } finally { this.cardToggleInFlight = false; }
     }
   }
 

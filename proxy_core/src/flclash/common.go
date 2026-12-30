@@ -81,9 +81,7 @@ func getCurrentConfig() *config.Config {
 }
 
 // runtimeSafeConfig：生成传给 executor 的副本。
-// 内核运行中时沿用当前 Inbound（端口/TUN/Tuic/auth），使 executor 内部的
-// updateListeners/updateTun 成为 no-op；代理、规则、DNS 等仍按新配置更新。
-// 未运行时清空 Inbound 与自定义 Listeners，避免 applyConfig 抢建 TUN/端口。
+// 运行中保留真实 Inbound，避免重建 TUN；离线清空。调用方在 runLock 下应用并对账监听器。
 func runtimeSafeConfig(cfg *config.Config) *config.Config {
 	effective := *cfg
 	general := *cfg.General
@@ -124,6 +122,8 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 		return err
 	}
 
+	runLock.Lock()
+	defer runLock.Unlock()
 	configLock.Lock()
 	currentConfig = cfg
 	configLock.Unlock()
@@ -135,13 +135,9 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 	lastAppliedRaw = rawConfig
 	lastAppliedProfileID = profileID
 
-	// 运行中：executor 只更新代理/规则/DNS，代理监听器按新配置重建一次（不碰 TUN）。
+	// 在同一 runLock 下统一对账代理监听器（不碰 TUN）。
 	if coreIsRunning() {
-		runLock.Lock()
-		if coreIsRunning() {
-			updateListenersLocked(false)
-		}
-		runLock.Unlock()
+		updateListenersLocked(false)
 	}
 	return nil
 }

@@ -145,9 +145,18 @@ export struct SettingsPage {
   private editorDialogId: number = -1;
   private editorGeneration: number = 0;
   private closeEditorWhenReady: boolean = false;
+  private togglingDomestic: boolean = false;
 
   async aboutToAppear(): Promise<void> {
     await this.loadSettings();
+  }
+
+  aboutToDisappear(): void {
+    this.closeEditor();
+    ++this.editorGeneration;
+    this.activeEditor = undefined;
+    this.editorDialogId = -1;
+    this.closeEditorWhenReady = false;
   }
 
   async loadSettings(): Promise<void> {
@@ -369,6 +378,8 @@ export struct SettingsPage {
       if (generation === this.editorGeneration && this.activeEditor === kind) {
         this.editorDialogId = id;
         if (this.closeEditorWhenReady) this.closeEditor();
+      } else {
+        try { this.getUIContext().getPromptAction().closeCustomDialog(id); } catch (_) {}
       }
     } catch (error) {
       this.finishEditor(generation);
@@ -386,6 +397,7 @@ export struct SettingsPage {
   async saveDns(): Promise<void> {
     if (this.savingEditor || this.activeEditor !== 'dns') return;
     const value = this.dnsInput.trim();
+    const previousDns = this.customDns;
     this.savingEditor = true;
     try {
       if (!(await this.saveKey(KEY_DNS, value))) {
@@ -394,7 +406,11 @@ export struct SettingsPage {
       }
       this.customDns = value;
       this.closeEditor();
-      await this.applyCoreSettings();
+      if (!(await this.applyCoreSettings())) {
+        this.customDns = previousDns;
+        await this.saveKey(KEY_DNS, previousDns);
+        return;
+      }
       this.toast(this.customDns === '' ? this.pageText('settings_dns_reset') : this.pageText('settings_dns_saved'));
     } finally {
       this.savingEditor = false;
@@ -415,6 +431,7 @@ export struct SettingsPage {
       this.toast(this.pageText('settings_port_invalid'));
       return;
     }
+    const previousPort = this.mixedPort;
     this.savingEditor = true;
     try {
       if (!(await this.saveKey(KEY_PORT, port))) {
@@ -423,7 +440,11 @@ export struct SettingsPage {
       }
       this.mixedPort = String(port);
       this.closeEditor();
-      await this.applyCoreSettings();
+      if (!(await this.applyCoreSettings())) {
+        this.mixedPort = previousPort;
+        await this.saveKey(KEY_PORT, Number(previousPort));
+        return;
+      }
       this.toast(I18n.t('settings_port_saved', this.mixedPort));
     } finally {
       this.savingEditor = false;
@@ -436,10 +457,12 @@ export struct SettingsPage {
       this.closeEditorWhenReady = true;
       return;
     }
+    const generation = this.editorGeneration;
     try {
       this.getUIContext().getPromptAction().closeCustomDialog(this.editorDialogId);
     } catch (error) {
       console.warn('[Settings] 关闭编辑弹窗失败: ' + (error as Error).message);
+      this.finishEditor(generation);
     }
   }
 
@@ -452,17 +475,23 @@ export struct SettingsPage {
 
   /** 规则模式下开启/关闭国内直连；连接中通过 SetOptionState 重载配置。 */
   async toggleDomesticDirect(): Promise<void> {
+    if (this.togglingDomestic) return;
+    this.togglingDomestic = true;
     const previousValue = this.domesticDirect;
-    this.domesticDirect = !this.domesticDirect;
-    await this.saveKey(KEY_DOMESTIC_DIRECT, this.domesticDirect);
-    const label = this.domesticDirect ? this.pageText('settings_domestic_enabled') : this.pageText('settings_domestic_disabled');
-    const inactiveMode = this.runtimeMode === 'global' || this.runtimeMode === 'direct';
-    const modeHint = inactiveMode ? this.pageText('settings_domestic_inactive') : this.pageText('settings_domestic_rule_only');
-    if (this.client.getState() !== ClashClientState.Connected) {
-      this.toast(I18n.t('settings_domestic_connect_later', label, modeHint));
-      return;
-    }
+    const nextValue = !this.domesticDirect;
     try {
+      if (!(await this.saveKey(KEY_DOMESTIC_DIRECT, nextValue))) {
+        this.toast(I18n.t('settings_apply_failed', this.pageText('settings_domestic_title')));
+        return;
+      }
+      this.domesticDirect = nextValue;
+      const label = nextValue ? this.pageText('settings_domestic_enabled') : this.pageText('settings_domestic_disabled');
+      const inactiveMode = this.runtimeMode === 'global' || this.runtimeMode === 'direct';
+      const modeHint = inactiveMode ? this.pageText('settings_domestic_inactive') : this.pageText('settings_domestic_rule_only');
+      if (this.client.getState() !== ClashClientState.Connected) {
+        this.toast(I18n.t('settings_domestic_connect_later', label, modeHint));
+        return;
+      }
       let settingsLease = 0;
       if (typeof acquireProfileLeaseWait === 'function') {
         settingsLease = await acquireProfileLeaseWait(30000);
@@ -503,12 +532,14 @@ export struct SettingsPage {
       this.domesticDirect = previousValue;
       await this.saveKey(KEY_DOMESTIC_DIRECT, previousValue);
       this.toast(I18n.t('settings_apply_failed', (error as Error).message));
+    } finally {
+      this.togglingDomestic = false;
     }
   }
 
-  private async applyCoreSettings(): Promise<void> {
+  private async applyCoreSettings(): Promise<boolean> {
     if (this.client.getState() !== ClashClientState.Connected) {
-      return;
+      return true;
     }
     try {
       let settingsLease = 0;
@@ -546,8 +577,10 @@ export struct SettingsPage {
       } finally {
         if (settingsLease !== 0 && typeof releaseProfileLease === 'function') releaseProfileLease(settingsLease);
       }
+      return true;
     } catch (error) {
       this.toast(I18n.t('settings_apply_core_failed', (error as Error).message));
+      return false;
     }
   }
 

@@ -42,6 +42,10 @@ export class SocketProxyService {
   private listening: boolean = false;
   /** 只有取得租约并开始 init 的宿主才需要 stopVpn；被锁/存活 RPC 拒绝的失败候选不得触碰内核资源。 */
   private vpnTouched: boolean = false;
+  private destroyed: boolean = false;
+  private started: boolean = false;
+  private startup: Promise<void> | null = null;
+  private teardown: Promise<void> | null = null;
 
   constructor(context: common.Context, vpnService: ClashVpnService) {
     this.context = context;
@@ -139,18 +143,36 @@ export class SocketProxyService {
    * 3. 初始化内核并启动 LocalSocket 监听；失败只释放自己的资源/租约，不盲删路径
    */
   async startService(): Promise<void> {
+    if (this.destroyed) throw new Error('[SocketProxyService] 已销毁');
+    if (this.startup !== null) return this.startup;
+    if (this.listening) {
+      if (this.started) return;
+      throw new Error('[SocketProxyService] 上次监听未完成清理');
+    }
+    const pending = this.startOwnedService();
+    this.startup = pending;
+    try { await pending; } finally {
+      if (this.startup === pending) this.startup = null;
+    }
+  }
+
+  private async startOwnedService(): Promise<void> {
     try {
       this.acquireHostLease();
       await this.assertSafeToBind();
+      if (this.destroyed) throw new Error('[SocketProxyService] 启动已取消');
       this.vpnTouched = true;
       await this.vpnService.init();
+      if (this.destroyed) throw new Error('[SocketProxyService] 启动已取消');
       await this.server.listen({ address: this.socketPath });
       this.listening = true;
       try { this.socketInode = (await fileIo.stat(this.socketPath)).ino; } catch (error) {
         this.socketInode = null;
         console.warn('[SocketProxyService] 监听后读取 socket inode 失败，后续只关闭监听不清理路径: ' + (error as Error).message);
       }
+      if (this.destroyed) throw new Error('[SocketProxyService] 启动已取消');
       this.server.on('connect', (client: socket.LocalSocketConnection) => {
+        if (this.destroyed) { void client.close().catch((): void => {}); return; }
         console.info('[SocketProxyService] 客户端已连接: ' + client.clientId);
         this.clientPool.set(client.clientId, client);
         client.on('message', (value: socket.LocalSocketMessageInfo) => {
@@ -167,6 +189,7 @@ export class SocketProxyService {
           this.vpnService.releaseClient(client.clientId);
         });
       });
+      this.started = true;
       console.info('[SocketProxyService] 监听启动: ' + this.socketPath);
     } catch (e) {
       console.error('[SocketProxyService] 启动失败:', (e as Error).message);
@@ -181,8 +204,23 @@ export class SocketProxyService {
           console.error('[SocketProxyService] 启动回滚关闭监听失败:', (closeError as Error).message);
         }
       }
-      if (closedOwnListener) {
-        try { await this.cleanupOwnedSocket(); } finally { this.releaseHostLease(); }
+      this.started = false;
+      if (closedOwnListener && !(this.destroyed && this.vpnTouched)) {
+        // If init touched the singleton native core, retire it before releasing the host lease.
+        // A later destroy of a failed candidate must never stop a newly acquired host.
+        let coreCleared = true;
+        if (this.vpnTouched) {
+          try {
+            await this.vpnService.stopVpn();
+            this.vpnTouched = false;
+          } catch (stopError) {
+            coreCleared = false;
+            console.error('[SocketProxyService] 启动回滚停止内核失败:', (stopError as Error).message);
+          }
+        }
+        if (coreCleared) {
+          try { await this.cleanupOwnedSocket(); } finally { this.releaseHostLease(); }
+        }
       }
       throw new Error('[SocketProxyService] 启动失败: ' + (e as Error).message);
     }
@@ -190,6 +228,20 @@ export class SocketProxyService {
 
   /** 停止服务并清理 */
   async destroy(): Promise<void> {
+    this.destroyed = true;
+    this.started = false;
+    if (this.teardown !== null) return this.teardown;
+    const pending = this.destroyOwnedService();
+    this.teardown = pending;
+    try { await pending; } finally {
+      if (this.teardown === pending) this.teardown = null;
+    }
+  }
+
+  private async destroyOwnedService(): Promise<void> {
+    if (this.startup !== null) {
+      try { await this.startup; } catch (_) {}
+    }
     // DesktopLocalHost 在 startService 失败后也会调用 destroy；未取得租约/未触碰内核的候选直接返回，
     // 避免失败竞争者在自己的新实例上 stopVpn/刷新账本。
     if (!this.vpnTouched) return;
@@ -206,21 +258,36 @@ export class SocketProxyService {
     }
     // 监听绑定已确认释放后，即使某个连接/内核清理抛错也必须在 finally 释放宿主租约，
     // 不能留下“服务器已关但仍占锁”的假存活；清理错误继续向调用方传播。
+    let cleanupError: Error | null = null;
     try {
-      this.server.off('connect');
+      try { this.server.off('connect'); } catch (error) { cleanupError = error as Error; }
       const closeTasks: Promise<void>[] = [];
       this.clientPool.forEach((client: socket.LocalSocketConnection) => {
-        client.off('message');
-        client.off('close');
-        this.vpnService.releaseClient(client.clientId);
-        closeTasks.push(client.close().catch((error: Error) => {
-          console.warn('[SocketProxyService] 关闭客户端连接失败: ' + error.message);
-        }));
+        try {
+          client.off('message');
+          client.off('close');
+          this.vpnService.releaseClient(client.clientId);
+        } catch (error) {
+          if (cleanupError === null) cleanupError = error as Error;
+        }
+        try {
+          closeTasks.push(client.close().catch((error: Error): void => {
+            console.warn('[SocketProxyService] 关闭客户端连接失败: ' + error.message);
+          }));
+        } catch (error) {
+          if (cleanupError === null) cleanupError = error as Error;
+        }
       });
       await Promise.all(closeTasks);
       this.clientPool.clear();
-      await this.vpnService.stopVpn();
+      // Even a client cleanup failure must not skip stopping the core while this lease is owned.
+      // After releasing ownership a stale retry must never stop a successor's core.
+      try { await this.vpnService.stopVpn(); } catch (error) {
+        if (cleanupError === null) cleanupError = error as Error;
+      }
+      if (cleanupError !== null) throw cleanupError;
     } finally {
+      this.vpnTouched = false;
       try { await this.cleanupOwnedSocket(); } finally { this.releaseHostLease(); }
     }
   }

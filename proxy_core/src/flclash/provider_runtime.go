@@ -350,7 +350,7 @@ func normalizeProviderName(name string) (string, string) {
 	if trimmed == "" {
 		return "", "provider name required"
 	}
-	if !validNativeID(trimmed) {
+	if !validProviderName(trimmed) {
 		return "", "invalid provider name"
 	}
 	return trimmed, ""

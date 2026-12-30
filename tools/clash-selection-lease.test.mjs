@@ -530,7 +530,7 @@ function settingsFixture(options = {}) {
   };
   const source = read('pages/SettingsPage.ets');
   const toggleStart = source.indexOf('  async toggleDomesticDirect(): Promise<void> {');
-  const applyStart = source.indexOf('  private async applyCoreSettings(): Promise<void> {');
+  const applyStart = source.indexOf('  private async applyCoreSettings(): Promise<boolean> {');
   const methodsEnd = source.indexOf('  private toast(message: string): void {');
   assert.ok(toggleStart >= 0 && applyStart > toggleStart && methodsEnd > applyStart, 'SettingsPage lease method anchors exist');
   const classSource = 'class SettingsPageLeaseHarness {\n' + source.slice(toggleStart, methodsEnd) + '\n}';
@@ -544,7 +544,7 @@ function settingsFixture(options = {}) {
   page.runtimeMode = 'rule';
   page.mixedPort = 7890;
   page.customDns = '1.1.1.1';
-  page.saveKey = async (key, value) => { saves.push([key, value]); events.push('save:' + value); };
+  page.saveKey = async (key, value) => { saves.push([key, value]); events.push('save:' + value); return true; };
   page.pageText = (key) => 't:' + key;
   page.toast = (message) => { toasts.push(message); events.push('toast'); };
   return { leases, page, events, requests, saves, toasts, waiter, spawnWaiter, identity };

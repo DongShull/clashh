@@ -33,7 +33,7 @@ PersistentStorage.persistProp('ClashH.autoCheckExitIp', false);
 @Entry
 @Component
 struct Index {
-  @State currentIndex: number = TAB_HOME;
+  @State @Watch('syncToolsTabActive') currentIndex: number = TAB_HOME;
   @State private outgoingIndex: number = -1;
   @State private paintedIndex: number = TAB_HOME;
   private switchEpoch: number = 0;
@@ -53,6 +53,7 @@ struct Index {
   private onExternalImport(): void { if (externalImportInbox.hasPending()) this.switchTab(TAB_CONFIG); }
 
   aboutToAppear(): void {
+    this.syncToolsTabActive();
     this.onExternalImport();
     try {
       const materials = hdsMaterial.getSystemMaterialTypes();
@@ -64,6 +65,10 @@ struct Index {
     } catch (_) {
       // 未知能力交给系统自适应，不用自绘磨砂兜底。
     }
+  }
+
+  private syncToolsTabActive(): void {
+    AppStorage.setOrCreate<boolean>('ClashH.toolsTabActive', this.currentIndex === TAB_TOOLS);
   }
 
   private dockClearance(): number {

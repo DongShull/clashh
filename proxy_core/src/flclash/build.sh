@@ -3,11 +3,11 @@
 # flclash 交叉编译脚本
 # 将 mihomo 内核（Go）交叉编译为 HarmonyOS 可加载的动态库 libflclash.so
 #
-# 构建参数（GOOS/标签/gcflags）与历史 build 1000009 预编译内核的 go version -m 记录一致，
-# 便于对照回溯；源码与 Go module 不同，产物不能与历史二进制字节一致，也无法复现它：
+# 公开源码发行构建参数（源码与 Go module 与历史 1000009 预编译包不同，无法也不试图按字节复现历史二进制）：
 #   GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1
-#   -buildmode=c-shared -tags "ohos with_gvisor" -gcflags="all=-N -l"
-#   使用 -trimpath 和 -buildvcs=false 去除本机路径和工作区状态，保留调试符号。CGO 使用 OHOS NDK clang 与 sysroot。
+#   -buildmode=c-shared -tags "ohos with_gvisor"
+#   启用默认编译优化与内联（不使用 -gcflags="all=-N -l"），通过 -trimpath -buildvcs=false
+#   与 -ldflags "-s -w -X main.Version=..." 去除本机路径并裁剪符号体积。CGO 使用 OHOS NDK clang 与 sysroot。
 #
 # 前置条件：
 #   1. DevEco Studio 自带的 OHOS NDK（含 sysroot 与 clang 工具链）
@@ -95,11 +95,11 @@ META="$OVERLAY_DIR/vendor/github.com/metacubex"
 mkdir "$OVERLAY_DIR/overlay"
 python3 "$SCRIPT_DIR/prepare_ohos_tun_overlay.py" "$META/gvisor" "$META/sing-tun" "$OVERLAY_DIR/overlay" "$META/mihomo"
 
-# -tags "ohos with_gvisor" 与发行版预编译内核一致；-gcflags 亦保持一致以便对照回溯。
+# 发行构建启用编译优化、内联与符号裁剪（-trimpath -s -w），避免 -gcflags="all=-N -l"
+# 导致 gVisor/TLS/路由路径的额外堆分配、GC 压力与 100MB+ 产物膨胀。
 "$GO_OHOS" build -trimpath -buildvcs=false -mod=vendor -overlay "$OVERLAY_DIR/overlay/overlay.json" -buildmode c-shared \
   -tags "ohos with_gvisor" \
-  -gcflags "all=-N -l" \
-  -ldflags "-X main.Version=$CORE_VERSION" \
+  -ldflags "-s -w -X main.Version=$CORE_VERSION" \
   -o "$OUTPUT" .
 
 echo "==> 完成: proxy_core/libs/$OUTDIR/libflclash.so"

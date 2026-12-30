@@ -970,6 +970,8 @@ for (const outcome of ['success', 'failure']) {
       ';return ExitChecker;')(() => { calls++; return result.promise; });
     const page = new Home();
     page.checker = new Checker();
+    page.ipResult = page.checker.state ?? {busy:false,failed:false,checked:[],backup:false};
+    page.isMounted = true;
     page.bind();
     page.checker.reset();
     page.toggleIpCheck();
@@ -1007,7 +1009,7 @@ test('cancelled home selection does not show a success toast or trigger an IP ch
   assert.deepEqual(messages, ['selected', 'proxy_selected:B']);
 });
 
-test('real route planning publishes a nested provider leaf to the home card and notification', () => {
+test('real route planning publishes a nested provider leaf to the home card and notification', async () => {
   const bindings = homeBindings({saveCalls: []});
   bindings.mainProxyPlan = new Function(stripTypeScriptTypes(
     read('viewmodel/MainProxyPlan.ets').replace(/^import[^\n]+\n/gm, '').replace(/export /g, '')) +
@@ -1028,10 +1030,11 @@ test('real route planning publishes a nested provider leaf to the home card and 
   const exits = [];
   const source = read('pages/HomePage.ets');
   const callbacks = source.slice(source.indexOf('        onSelected: () => {'), source.indexOf('        onQuickProbeChange:'));
-  const home = {routeKey:'',checker:{reset(){}}};
+  const home = {routeKey:'',checker:{reset(){}},isMounted:true,routeUpdateSeq:0};
   page.onRoute = new Function('backgroundKeeper', 'return ' + stripTypeScriptTypes('({' + callbacks + '});'))
     .call(home, {setExit: value => exits.push(value)}).onRoute;
   page.syncViewState();
+  await flush();
   assert.equal(home.routeExit, 'Target');
   assert.deepEqual(exits, ['Target']);
   assert.deepEqual(page.cachedPlan.groups.map(g => g.name), ['GLOBAL','Outer','Inner']);
@@ -1039,6 +1042,7 @@ test('real route planning publishes a nested provider leaf to the home card and 
   delete members.Inner;
   vm.proxies = {...vm.proxies};
   page.syncViewState();
+  await flush();
   assert.equal(home.routeExit, '');
   assert.equal(page.quickProbeState(page.cachedPlan).key, '');
 });
@@ -1052,7 +1056,7 @@ test('a successful home selection schedules one automatic IP check that survives
   const Checker = new Function('queryExitIp', stripTypeScriptTypes(
     exit.slice(exit.indexOf('export class ExitCheckState')).replace(/export /g, '')) +
     ';return ExitChecker;')(async () => { calls++; return {ip:'192.0.2.1'}; });
-  const home = {checker: new Checker(), state:{connected:true}, autoCheckExitIp:true, routeKey:''};
+  const home = {checker: new Checker(), state:{connected:true}, autoCheckExitIp:true, routeKey:'',isMounted:true,routeUpdateSeq:0};
   const {page,vm} = createHome();
   Object.assign(page, new Function('backgroundKeeper','I18n','return ' + stripTypeScriptTypes('({' + callbacks + '});'))
     .call(home, {setExit(){}}, {t:k=>k}));
@@ -1066,6 +1070,7 @@ test('a successful home selection schedules one automatic IP check that survives
   page.syncViewState();
   await page.selectProxy('Main','B');
   t.mock.timers.tick(16);
+  await flush();
   assert.equal(home.routeExit,'B');
   t.mock.timers.tick(433);
   assert.equal(calls,0);

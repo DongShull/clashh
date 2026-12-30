@@ -79,7 +79,7 @@ function createServiceHarness(options = {}) {
     }
   }
   class VpnSessionStore { constructor(context) { this.context = context; } async read() { const desired = typeof options.desired === 'function' ? options.desired() : options.desired; return { desired: desired ?? false }; } }
-  const VpnControlService = { isConnecting() { return typeof options.connecting === 'function' ? Boolean(options.connecting()) : Boolean(options.connecting); } };
+  const VpnControlService = { async waitForProfileRestoreIdle() {}, isConnecting() { return typeof options.connecting === 'function' ? Boolean(options.connecting()) : Boolean(options.connecting); } };
   const fileIo = options.fileIo ?? { OpenMode: { READ_ONLY: 1, READ_WRITE: 2, CREATE: 4, TRUNC: 8 } };
   const util = recordingUtil(encoderBuffers);
   const sealBackup = options.sealBackup ?? (async () => { throw new Error('unexpected sealBackup'); });
@@ -89,12 +89,12 @@ function createServiceHarness(options = {}) {
   const awaitWarmUp = async () => { warmUps += 1; events.push('service:awaitWarmUp'); };
   const resetWarmUp = () => { warmResets += 1; events.push('service:resetWarmUp'); };
   const isOwnVpnActive = async () => typeof options.active === 'function' ? options.active() : (options.active ?? false);
-  const inspectConfigContent = content => options.inspectConfig ? options.inspectConfig(content) : { valid: true };
+  const inspectConfigContentAsync = async content => options.inspectConfig ? options.inspectConfig(content) : { valid: true };
   const preferences = { async getPreferences() { return prefs; } };
   const Uint8ArrayImpl = options.Uint8Array ?? Uint8Array;
-  const factory = new Function('preferences', 'fileIo', 'util', 'ProfileRepository', 'sealBackup', 'openBackup', 'beginProfileRestore', 'endProfileRestore', 'VpnControlService', 'VpnSessionStore', 'isOwnVpnActive', 'awaitWarmUp', 'resetWarmUp', 'inspectConfigContent', 'Uint8Array',
+  const factory = new Function('preferences', 'fileIo', 'util', 'ProfileRepository', 'sealBackup', 'openBackup', 'beginProfileRestore', 'endProfileRestore', 'VpnControlService', 'VpnSessionStore', 'isOwnVpnActive', 'awaitWarmUp', 'resetWarmUp', 'inspectConfigContentAsync', 'Uint8Array',
     formatCode + '\n' + backupServiceCode + '\nreturn { BackupService, setBackupExtraOfflineGuard, setBackupFaultInjectorForTest };');
-  const api = factory(preferences, fileIo, util, Repository, sealBackup, openBackup, beginProfileRestore, endProfileRestore, VpnControlService, VpnSessionStore, isOwnVpnActive, awaitWarmUp, resetWarmUp, inspectConfigContent, Uint8ArrayImpl);
+  const api = factory(preferences, fileIo, util, Repository, sealBackup, openBackup, beginProfileRestore, endProfileRestore, VpnControlService, VpnSessionStore, isOwnVpnActive, awaitWarmUp, resetWarmUp, inspectConfigContentAsync, Uint8ArrayImpl);
   const service = new api.BackupService({ filesDir: '/synthetic/app/files', cacheDir: '/synthetic/app/cache' });
   const doc = options.doc ?? {
     version: 1, createdAt: Date.now(),
@@ -534,7 +534,7 @@ test('exportBytes rejects weak passwords before snapshot/encryption and returns 
   assert.equal(exported.version, 1); assert.ok(Number.isSafeInteger(exported.createdAt));
   assert.deepEqual(exported.settings, DEFAULT_OLD); assert.deepEqual(exported.profiles, h.doc.profiles);
   assertZero(captured.plain, 'plaintext handed to encryption');
-  assert.ok(h.encoderBuffers.length >= 3, 'content validation and plaintext encodings were observed');
+  assert.equal(h.encoderBuffers.length, 2, 'content and a single reusable plaintext encoding; no redundant plaintext copy');
   for (const buffer of h.encoderBuffers) assertZero(buffer, 'temporary JSON/profile encoding');
 });
 

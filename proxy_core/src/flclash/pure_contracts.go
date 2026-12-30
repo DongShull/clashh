@@ -111,8 +111,10 @@ func decodeRPCFrames(buf []byte) (frames [][]byte, rest []byte, err error) {
 
 // NAPI 同步入口的入参边界：避免把异常大的字符串或非法 id 传进内核。
 const (
-	// MaxNativeArgBytes：单个 JSON 参数字符串上限（1 MiB）。
+	// MaxNativeArgBytes：单个 JSON 控制参数字符串上限（1 MiB）。
 	MaxNativeArgBytes = 1024 * 1024
+	// MaxNativeConfigBytes：完整配置 JSON 上限（24 MiB，与 ArkTS ProfileCache.MAX_PARSED 对齐）。
+	MaxNativeConfigBytes = 24 * 1024 * 1024
 	// MaxNativeJSONBytes：状态类小 JSON（setState / updateDns）上限（64 KiB）。
 	MaxNativeJSONBytes = 64 * 1024
 	// MaxNativePathBytes：socket / homeDir 路径上限。
@@ -121,8 +123,11 @@ const (
 	MaxNativeIDBytes = 512
 )
 
-// nativeArgTooLarge：JSON 参数超过 1 MiB 时拒绝。
+// nativeArgTooLarge：控制类 JSON 参数超过 1 MiB 时拒绝。
 func nativeArgTooLarge(payload []byte) bool { return len(payload) > MaxNativeArgBytes }
+
+// nativeConfigTooLarge：配置校验/加载 JSON 超过 24 MiB 时拒绝。
+func nativeConfigTooLarge(payload []byte) bool { return len(payload) > MaxNativeConfigBytes }
 
 // validTunFd：TUN fd 必须为正数（0/负数都不是可用的系统 VPN 网卡）。
 func validTunFd(fd int32) bool { return fd > 0 }
@@ -135,5 +140,33 @@ func validIpcPath(path string) bool {
 	return len(path) > 0 && len(path) <= MaxNativePathBytes && strings.HasPrefix(path, "/")
 }
 
-// validNativeID：配置 id / 连接 id 必须非空且不超长。
-func validNativeID(id string) bool { return len(id) > 0 && len(id) <= MaxNativeIDBytes }
+// validNativeID：配置 id / 连接 id 必须非空、不超长且不含路径穿越字符。
+func validNativeID(id string) bool {
+	if len(id) == 0 || len(id) > MaxNativeIDBytes {
+		return false
+	}
+	return !strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..") && !strings.ContainsRune(id, 0)
+}
+
+// validProviderName：外部供应商名仅用于内存 map 键查找，允许包含 / 或 ..，但必须非空、不超长且不含 NUL。
+func validProviderName(name string) bool {
+	if len(name) > MaxNativeIDBytes || strings.TrimSpace(name) == "" {
+		return false
+	}
+	return !strings.ContainsRune(name, 0)
+}
+
+// errIsTUNFDOwned 判断错误是否发生在 sing_tun.Listener 接管 TUN fd 之后。
+// 接管后的失败由 Listener.Close 负责关闭 fd，外层不得重复 close。
+func errIsTUNFDOwned(err error) bool {
+	var owned interface{ ClashHTUNFDOwned() }
+	return errors.As(err, &owned)
+}
+
+// closeUnownedTUNFD 仅在错误未转移 fd 所有权时关闭 dupFd，保证两条失败路径都恰好关闭一次。
+func closeUnownedTUNFD(dupFd int, err error, closeFD func(int) error) {
+	if err == nil || errIsTUNFDOwned(err) || closeFD == nil || dupFd < 0 {
+		return
+	}
+	_ = closeFD(dupFd)
+}

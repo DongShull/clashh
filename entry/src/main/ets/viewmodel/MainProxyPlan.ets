@@ -54,8 +54,8 @@ function chooseMain(groups: ProxyGroup[], pinned: string,
     });
   }
   let best = '';
-  let active = 0;
-  let refs = 0;
+  let active = -1;
+  let refs = -1;
   let fallback = false;
   for (const g of groups) {
     if (g.type !== 'Selector' || !reachable.has(g.name)) continue;

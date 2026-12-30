@@ -119,6 +119,11 @@ interface ConnectionsCounter {
   downloadTotal?: number;
 }
 
+interface TotalTrafficCounter {
+  up?: number;
+  down?: number;
+}
+
 interface TrafficAccountingSample {
   connections: string;
   monthly: MonthlyTrafficSnapshot;
@@ -392,6 +397,7 @@ interface ProfileSelectionStore {
 
 export default class ClashVpnAbility extends VpnExtensionAbility {
   private proxyService: SocketProxyService | null = null;
+  private vpnService: ClashVpnServiceImpl | null = null;
 
   async onCreate(want: Want): Promise<void> {
     console.info(TAG, 'onCreate 启动 VPN 服务');
@@ -399,6 +405,7 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
       AppState.init(this.context.filesDir);
       bindExtensionTextLanguage(this.context);
       const vpnService = new ClashVpnServiceImpl(this.context);
+      this.vpnService = vpnService;
       this.proxyService = new SocketProxyService(this.context, vpnService);
       await this.proxyService.startService();
       console.info(TAG, 'VPN 服务启动成功');
@@ -419,6 +426,8 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
     } catch (error) {
       console.error(TAG, 'VPN 服务销毁失败: ' + (error as Error).message);
     } finally {
+      this.vpnService?.dispose();
+      this.vpnService = null;
       this.proxyService = null;
     }
   }
@@ -430,6 +439,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   private coreVersion: string = '';
   private readonly mutationQueue: VpnMutationQueue = new VpnMutationQueue();
   private running: boolean = false;
+  private startInProgress: boolean = false;
   private startedAt: number = 0;
   /** 仅本机代理（无 TUN）的真实运行态，必须与原生 listener 的启停结果一致。 */
   private localListenerRunning: boolean = false;
@@ -439,6 +449,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   private liveTrafficTrend: LiveTrafficTrend | undefined = undefined;
   private optionState: OptionState = {};
   private loadedProfileId: string = '';
+  private lifecycleEpoch: number = 0;
   private monthlyTraffic: MonthlyTrafficRecorder;
   private monthlyTimer: number = -1;
   private lastMonthlyObservation: number = 0;
@@ -513,6 +524,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     for (const resource of resources) {
       const sourcePath = `${this.context.resourceDir}/${resource.fileName}`;
       const targetPath = `${this.context.filesDir}/${resource.fileName}`;
+      const tempPath = `${targetPath}.tmp`;
       try {
         const sourceStat = await fileIo.stat(sourcePath);
         let needsCopy = true;
@@ -523,9 +535,11 @@ export class ClashVpnServiceImpl extends ClashVpnService {
           needsCopy = true;
         }
         if (needsCopy) {
-          await fileIo.copyFile(sourcePath, targetPath);
+          await fileIo.copyFile(sourcePath, tempPath);
+          await fileIo.rename(tempPath, targetPath);
         }
       } catch (error) {
+        try { await fileIo.unlink(tempPath); } catch (_) {}
         throw new Error(I18n.t('core_geo_init_failed', resource.fileName, (error as Error).message));
       }
     }
@@ -536,12 +550,18 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     const lap = (label: string): void => {
       console.info(TAG, '[timing] nativeStop.' + label + ' +' + String(Date.now() - t0) + 'ms');
     };
+    const stopEpoch: number = ++this.lifecycleEpoch;
+    this.startInProgress = false;
     this.stopObservingLogs();
     lap('log');
     if (this.localListenerRunning) {
       this.stopLocalProxy();
     }
     pauseSocketProtection(false);
+    if (this.monthlyTimer >= 0) {
+      clearInterval(this.monthlyTimer);
+      this.monthlyTimer = -1;
+    }
     if (this.running) {
       this.captureMonthlyTraffic();
       stopTun();
@@ -549,10 +569,6 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       stopListener();
       lap('listener');
       this.captureMonthlyTraffic();
-      if (this.monthlyTimer >= 0) {
-        clearInterval(this.monthlyTimer);
-        this.monthlyTimer = -1;
-      }
       this.running = false;
       this.startedAt = 0;
       this.trafficSessionAnchor = null;
@@ -561,10 +577,16 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     }
     await super.stopVpn();
     lap('system');
-    await this.clearProtectionIfVpnGone();
+    await this.clearProtectionIfVpnGone(stopEpoch);
     lap('protection');
     await this.monthlyTraffic.flush();
+    // 普通断开保留扩展 20s 供重连复用；只挂起定时器，最终销毁由 onDestroy() 调用 dispose()。
+    this.monthlyTraffic.suspend();
     lap('traffic');
+  }
+
+  dispose(): void {
+    this.monthlyTraffic.dispose();
   }
 
   private captureMonthlyTraffic(counters?: TrafficCounters, at: number = Date.now()): void {
@@ -578,10 +600,16 @@ export class ClashVpnServiceImpl extends ClashVpnService {
 
   private readNativeConnectionCounters(): TrafficCounters | null {
     try {
-      return this.readConnectionCounters(getConnections());
+      const payload = JSON.parse(getTotalTraffic()) as TotalTrafficCounter;
+      const up = payload.up ?? -1;
+      const down = payload.down ?? -1;
+      if (Number.isSafeInteger(up) && up >= 0 && Number.isSafeInteger(down) && down >= 0) {
+        return { up, down };
+      }
     } catch (_) {
-      return null;
+      // An invalid native payload cannot establish a counter baseline.
     }
+    return null;
   }
 
   private readConnectionCounters(raw: string): TrafficCounters | null {
@@ -611,12 +639,12 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     return JSON.stringify(sample);
   }
 
-  private async clearProtectionIfVpnGone(): Promise<void> {
+  private async clearProtectionIfVpnGone(expectedEpoch: number): Promise<void> {
     const gone = await waitForNetworkEvidence(async (): Promise<boolean | null> => {
       const active = await isOwnVpnActive();
       return active === null ? null : !active;
-    }, 350, 100);
-    if (gone) {
+    }, 2500, 100);
+    if (gone && this.lifecycleEpoch === expectedEpoch && !this.running && !this.startInProgress) {
       pauseSocketProtection(true);
     }
   }
@@ -915,7 +943,9 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.Reset:
         this.captureMonthlyTraffic();
         resetTraffic();
-        this.monthlyTraffic.begin(this.monthlyAppliedProfileId, this.readNativeConnectionCounters(), Date.now());
+        if (this.running) {
+          this.monthlyTraffic.begin(this.monthlyAppliedProfileId, this.readNativeConnectionCounters(), Date.now());
+        }
         return '{"status":"ok"}';
       case RpcMethod.SetLogObserver:
         this.observeLogs(client);
@@ -1190,6 +1220,9 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       hilog.info(0x0000, TAG, '[timing] start.%{public}s +%{public}dms', stage, Date.now() - t0);
     };
     lap('enter');
+    const startEpoch: number = ++this.lifecycleEpoch;
+    this.startInProgress = true;
+    try {
     // Arm the fail-closed gate before creating the system VPN. Each callback
     // carries a duplicate FD scoped to this socket, not a reusable raw FD.
     if (installSocketProtection((id: number, fd: number): void => {
@@ -1202,13 +1235,15 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       tunFd = await this.getTunFd();
     } catch (error) {
       pauseSocketProtection(false);
-      await this.clearProtectionIfVpnGone();
+      this.startInProgress = false;
+      await this.clearProtectionIfVpnGone(startEpoch);
       throw error as Error;
     }
     lap('getTunFd');
     if (tunFd < 0) {
       pauseSocketProtection(false);
-      await this.clearProtectionIfVpnGone();
+      this.startInProgress = false;
+      await this.clearProtectionIfVpnGone(startEpoch);
       throw new Error(I18n.t('vpn_tun_create_failed'));
     }
     try {
@@ -1278,8 +1313,12 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       this.liveTrafficTrend = undefined;
       AppState.setCoreRunning(false);
       await super.stopVpn();
-      await this.clearProtectionIfVpnGone();
+      this.startInProgress = false;
+      await this.clearProtectionIfVpnGone(startEpoch);
       throw new Error((error as Error).message);
+    }
+    } finally {
+      if (startEpoch === this.lifecycleEpoch) this.startInProgress = false;
     }
   }
 
@@ -1695,6 +1734,14 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private async testDelay(proxyName: string, groupName: string = ''): Promise<string> {
+    if (!this.running && !this.startInProgress) {
+      const probeEpoch: number = this.lifecycleEpoch;
+      const active = await isOwnVpnActive();
+      if (active === false && !this.running && !this.startInProgress &&
+        probeEpoch === this.lifecycleEpoch) {
+        pauseSocketProtection(true);
+      }
+    }
     const payload: DelayRequest = groupName.length > 0
       ? {
           'group-name': groupName,

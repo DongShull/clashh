@@ -326,7 +326,13 @@ export function readBatchDelayValues(raw: string, expectedCount: number): number
  * 批量结果元素可能被 VpnAbility 原样透传为 JSON 字符串（数组元素是字符串），
  * 也可能是 {"value":..}/{"delay":..} 对象；两种都要解析，缺失/非法一律 -1（超时）。
  */
-function readBatchItem(item: DelayResponse): number {
+function readBatchItem(item: DelayResponse | number | null | undefined): number {
+  if (item === null || item === undefined) {
+    return -1;
+  }
+  if (typeof item === 'number') {
+    return Number.isFinite(item) && item > 0 ? item : -1;
+  }
   const value = typeof item.value === 'number' ? item.value : -1;
   const delay = typeof item.delay === 'number' ? item.delay : -1;
   const resolved = value > 0 ? value : delay;
@@ -1081,12 +1087,57 @@ export class ProxyViewModel {
       message === I18n.t('rpc_request_timeout', RpcMethod[RpcMethod.QueryProxyGroup]);
   }
 
+  /** Offline preview may have been released while the page remains visible. Reacquire only the
+   * exact profile/content selected by the user, under a preview lease; never bind to another profile.
+   */
+  private async wakeInteractiveCore(): Promise<boolean> {
+    const identity = this.runtimeIdentity();
+    const uid = this.profileUid;
+    const version = this.profileCacheKey;
+    const epoch = this.refreshEpoch;
+    const switchEpoch = this.switchEpoch();
+    const modeEpoch = confirmedModeEpoch;
+    if (identity === null || !this.context || !this.repository) return false;
+    const context = this.context as common.UIAbilityContext;
+    const repository = this.repository;
+    const current = (): boolean => epoch === this.refreshEpoch && uid === this.profileUid &&
+      version === this.profileCacheKey && switchEpoch === this.switchEpoch() &&
+      modeEpoch === confirmedModeEpoch && this.sameRuntimeIdentity(identity, this.runtimeIdentity());
+    const lease = await waitForPreviewReadLease(current);
+    if (lease === 0) return false;
+    try {
+      const store = await repository.list();
+      if (!current() || store.current !== uid || await repository.profileContentVersion(uid) !== version || !current()) return false;
+      let loaded = false;
+      const client = await ensureCoreProfile(context, uid, false, false, lease, version, (): void => { loaded = true; });
+      if (!current()) return false;
+      const state = JSON.parse(await client.request(RpcMethod.QueryTunnelState, [], 5000)) as ProxiesResponse;
+      if (!current() || !state || state.profileId !== uid || state.configVersion !== version ||
+        typeof state.runtimeToken !== 'string' || !state.runtimeToken ||
+        typeof state.configRevision !== 'number' || !Number.isSafeInteger(state.configRevision) ||
+        state.configRevision < 0 || (!loaded && (state.runtimeToken !== identity.runtimeToken ||
+          state.configRevision !== identity.configRevision))) return false;
+      await this.queryGroups(epoch, client, uid, version, state.runtimeToken, state.configRevision, current);
+      const live = this.runtimeIdentity();
+      if (epoch !== this.refreshEpoch || switchEpoch !== this.switchEpoch() || modeEpoch !== confirmedModeEpoch ||
+        live === null || live.profileId !== uid || live.configVersion !== version ||
+        live.runtimeToken !== state.runtimeToken || live.configRevision !== state.configRevision) return false;
+      this.client = client;
+      return true;
+    } finally {
+      releaseProfileLease(lease);
+    }
+  }
+
   /**
    * 切换 mihomo 运行模式。
    * 失败语义：内核拒绝（例如全局模式没有可用出口）时抛错，且不改本地 mode、不保存选择；
    * 切换成功后的列表刷新与持久化是 best-effort，失败只记录告警，不能误报“切换失败”。
    */
   async setMode(mode: string): Promise<boolean> {
+    if (typeof this.client.getState === 'function' && this.client.getState() !== 'connected') {
+      if (!(await this.wakeInteractiveCore())) return false;
+    }
     // Capture the caller's intent before waiting for the exclusive lease. A refresh or
     // profile switch during the wait may rotate the kernel identity; the queued mode
     // request must never be re-bound to that newer configuration.
@@ -1164,6 +1215,9 @@ export class ProxyViewModel {
    * 当前出口切换成功后的持久化与刷新失败只记录告警。预选 GLOBAL 则必须落盘才能供全局重载使用。
    */
   async selectProxy(groupName: string, proxyName: string): Promise<boolean> {
+    if (typeof this.client.getState === 'function' && this.client.getState() !== 'connected') {
+      if (!(await this.wakeInteractiveCore())) return false;
+    }
     const uid = this.profileUid;
     const repository = this.repository;
     const client = this.client;
