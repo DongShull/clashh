@@ -1226,7 +1226,9 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     const startEpoch: number = ++this.lifecycleEpoch;
     this.startInProgress = true;
     try {
-    this.activePerAppConfig = await new PerAppProxyStore(this.context).read();
+    const policy = await new PerAppProxyStore(this.context).read();
+    if (startEpoch !== this.lifecycleEpoch) throw new Error(I18n.t('vpn_tun_create_failed'));
+    this.activePerAppConfig = policy;
     // Arm the fail-closed gate before creating the system VPN. Each callback
     // carries a duplicate FD scoped to this socket, not a reusable raw FD.
     if (installSocketProtection((id: number, fd: number): void => {

@@ -1,16 +1,4 @@
-/**
- * 分应用代理（Per-App VPN）策略模型、校验与 VpnConfig 映射。
- *
- * HarmonyOS 约束与机制：
- * - 普通三方应用无法免 ACL 枚举全机已安装应用（bundleManager.getInstalledBundleList 需
- *   API 26 2in1 企业权限 ENTERPRISE_GET_INSTALLED_BUNDLE_LIST；GET_INSTALLED_BUNDLE_LIST 仅限系统应用）；
- * - 系统 VPN 接口 @ohos.net.vpnExtension.VpnConfig 原生提供 trustedApplications / blockedApplications，
- *   接收应用包名（bundleName）数组，由系统 netmanager_ext 服务端内部完成包名到 UID 的映射并下发内核策略，
- *   无需三方应用自身获取 UID，也不需要额外系统/ACL 权限；
- * - API 23 起单列表上限 256 个包名，且 trustedApplications 与 blockedApplications 互斥，不能同时设置；
- * - 仅对系统 VPN / TUN 模式生效，且修改后需断开并重连 VPN 才能应用到新的 VpnConfig。
- */
-
+/** 系统 VPN 按包名分流，权限和兼容性见 docs/per-app-vpn.md。 */
 export type PerAppProxyMode = 'all' | 'bypass' | 'allow';
 
 export interface PerAppProxyConfig {
@@ -22,12 +10,6 @@ export interface PerAppPresetEntry {
   bundleName: string;
   zh: string;
   en: string;
-  category: 'social' | 'finance' | 'media' | 'work' | 'system';
-}
-
-export interface PerAppVpnFilter {
-  trustedApplications?: string[];
-  blockedApplications?: string[];
 }
 
 export interface PerAppVpnConfigTarget {
@@ -51,22 +33,19 @@ const BUNDLE_NAME_PATTERN: RegExp = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 
 /** 常用 HarmonyOS NEXT 原生应用包名目录，方便在无系统应用列表权限时一键勾选。 */
 export const COMMON_HARMONY_APPS: PerAppPresetEntry[] = [
-  { bundleName: 'com.tencent.wechat', zh: '微信', en: 'WeChat', category: 'social' },
-  { bundleName: 'com.tencent.mqq', zh: 'QQ', en: 'QQ', category: 'social' },
-  { bundleName: 'com.xingin.xhs_hos', zh: '小红书', en: 'Xiaohongshu', category: 'social' },
-  { bundleName: 'com.alipay.mobile.client', zh: '支付宝', en: 'Alipay', category: 'finance' },
-  { bundleName: 'com.taobao.taobao4hmos', zh: '淘宝', en: 'Taobao', category: 'finance' },
-  { bundleName: 'com.jd.hm.mall', zh: '京东', en: 'JD.com', category: 'finance' },
-  { bundleName: 'com.sankuai.hmeituan', zh: '美团', en: 'Meituan', category: 'finance' },
-  { bundleName: 'com.amap.hmapp', zh: '高德地图', en: 'Amap', category: 'finance' },
-  { bundleName: 'com.ss.hm.ugc.aweme', zh: '抖音', en: 'Douyin', category: 'media' },
-  { bundleName: 'yylx.danmaku.bili', zh: '哔哩哔哩', en: 'Bilibili', category: 'media' },
-  { bundleName: 'com.netease.cloudmusic.hm', zh: '网易云音乐', en: 'NetEase Cloud Music', category: 'media' },
-  { bundleName: 'com.dingtalk.hmos', zh: '钉钉', en: 'DingTalk', category: 'work' },
-  { bundleName: 'com.ss.hm.lark', zh: '飞书', en: 'Feishu / Lark', category: 'work' },
-  { bundleName: 'com.tencent.wework.hmos', zh: '企业微信', en: 'WeCom', category: 'work' },
-  { bundleName: 'com.huawei.hmos.browser', zh: '华为浏览器', en: 'Huawei Browser', category: 'system' },
-  { bundleName: 'com.huawei.hmsapp.appgallery', zh: '华为应用市场', en: 'AppGallery', category: 'system' }
+  { bundleName: 'com.tencent.wechat', zh: '微信', en: 'WeChat' },
+  { bundleName: 'com.tencent.mqq', zh: 'QQ', en: 'QQ' },
+  { bundleName: 'com.alipay.mobile.client', zh: '支付宝', en: 'Alipay' },
+  { bundleName: 'com.taobao.taobao4hmos', zh: '淘宝', en: 'Taobao' },
+  { bundleName: 'com.jd.hm.mall', zh: '京东', en: 'JD.com' },
+  { bundleName: 'com.sankuai.hmeituan', zh: '美团', en: 'Meituan' },
+  { bundleName: 'com.amap.hmapp', zh: '高德地图', en: 'Amap' },
+  { bundleName: 'com.ss.hm.ugc.aweme', zh: '抖音', en: 'Douyin' },
+  { bundleName: 'com.xingin.xhs_hos', zh: '小红书', en: 'Xiaohongshu' },
+  { bundleName: 'com.tencent.videohm', zh: '腾讯视频', en: 'Tencent Video' },
+  { bundleName: 'com.tencent.mtthm', zh: 'QQ 浏览器', en: 'QQ Browser' },
+  { bundleName: 'cn.wps.mobileoffice.hap', zh: 'WPS 移动版', en: 'WPS Office' },
+  { bundleName: 'com.baidu.netdisk.hmos', zh: '百度网盘', en: 'Baidu Netdisk' }
 ];
 
 export function defaultPerAppProxyConfig(): PerAppProxyConfig {
@@ -144,7 +123,7 @@ export function normalizePerAppProxyConfig(raw: Object | undefined | null): PerA
 
 /**
  * 校验用户即将保存的分应用代理配置。
- * - 仅代理（白名单）模式至少需要 1 个合法包名，避免下发空 trustedApplications 导致歧义或系统报错；
+ * - 两种过滤模式至少需要 1 个合法包名，避免下发空 trustedApplications 导致歧义或系统报错；
  * - 包名数量不能超过 API 23+ 上限 256。
  * 返回空字符串表示合法，否则返回稳定错误码。
  */
@@ -155,8 +134,8 @@ export function validatePerAppProxyForSave(config: PerAppProxyConfig): string {
   for (let i = 0; i < config.bundles.length; i++) {
     if (!isValidBundleName(config.bundles[i])) return 'PER_APP_BUNDLE_INVALID';
   }
-  if (config.mode === 'allow' && config.bundles.length === 0) {
-    return 'PER_APP_ALLOW_EMPTY';
+  if (config.mode !== 'all' && config.bundles.length === 0) {
+    return 'PER_APP_EMPTY';
   }
   return '';
 }
@@ -169,7 +148,7 @@ export function validatePerAppProxyForSave(config: PerAppProxyConfig): string {
  * - mode === 'allow' 仅设置 trustedApplications；
  * - 绝不同时设置 trustedApplications 与 blockedApplications。
  */
-export function resolveVpnAppFilter(config: PerAppProxyConfig | undefined | null): PerAppVpnFilter {
+export function resolveVpnAppFilter(config: PerAppProxyConfig | undefined | null): PerAppVpnConfigTarget {
   if (config === undefined || config === null) {
     return {};
   }
@@ -186,30 +165,13 @@ export function resolveVpnAppFilter(config: PerAppProxyConfig | undefined | null
 /** 将分应用代理策略应用到系统 VpnConfig；先清空两端再按互斥规则写入。 */
 export function applyPerAppToVpnConfig(target: PerAppVpnConfigTarget,
   config: PerAppProxyConfig | undefined | null): PerAppVpnConfigTarget {
-  target.trustedApplications = undefined;
-  target.blockedApplications = undefined;
-  const filter: PerAppVpnFilter = resolveVpnAppFilter(config);
+  if (target.trustedApplications !== undefined) target.trustedApplications = undefined;
+  if (target.blockedApplications !== undefined) target.blockedApplications = undefined;
+  const filter: PerAppVpnConfigTarget = resolveVpnAppFilter(config);
   if (filter.trustedApplications !== undefined) {
     target.trustedApplications = filter.trustedApplications;
   } else if (filter.blockedApplications !== undefined) {
     target.blockedApplications = filter.blockedApplications;
   }
   return target;
-}
-
-export function perAppPolicyEqual(a: PerAppProxyConfig, b: PerAppProxyConfig): boolean {
-  if (a.mode !== b.mode || a.bundles.length !== b.bundles.length) return false;
-  for (let i = 0; i < a.bundles.length; i++) {
-    if (a.bundles[i] !== b.bundles[i]) return false;
-  }
-  return true;
-}
-
-export function findPresetByBundle(bundleName: string): PerAppPresetEntry | undefined {
-  for (let i = 0; i < COMMON_HARMONY_APPS.length; i++) {
-    if (COMMON_HARMONY_APPS[i].bundleName === bundleName) {
-      return COMMON_HARMONY_APPS[i];
-    }
-  }
-  return undefined;
 }

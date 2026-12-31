@@ -45,7 +45,7 @@ export function sanitizeSubscriptionConfig(
 
 const PROTECTED_PROVIDER_ROOTS: string[] = ['profiles', 'provider-cache', 'geo', '.cache', 'desktop-drafts'];
 const PROTECTED_PROVIDER_FILES: string[] = [
-  'vpn_session.json', 'per_app_proxy.json', 'traffic_sessions.json', 'traffic_session_anchor.json', 'traffic_monthly.json',
+  'vpn_session.json', 'per_app_proxy.json', 'per_app_proxy.json.tmp', 'traffic_sessions.json', 'traffic_session_anchor.json', 'traffic_monthly.json',
   'card_inverse_color.json', 'desktop_traffic_ledger.json', 'desktop_traffic_ledger.db',
   'desktop_traffic_ledger.db-wal', 'desktop_traffic_ledger.db-shm', 'desktop_traffic_ledger.db-journal',
   'clashh_desktop_language.mirror', 'profile-parsed.cache', 'profile-display.cache',

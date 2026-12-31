@@ -1,3 +1,4 @@
+import { PerAppSettings } from '../components/PerAppSettings';
 import { APP_LICENSE_ID, BUNDLED_CORE_LABEL } from '../common/ProjectIdentity';
 import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { DesktopHelpTip } from './DesktopHelpTip';
@@ -1264,6 +1265,7 @@ export struct SettingsPage {
               this.clearNetMessages();
             })
         }.width('100%').alignItems(VerticalAlign.Center)
+        PerAppSettings({ lang: this.lang, foreground: this.p().text })
         if (this.isLocalConnected()) {
           Text(L(this.lang, '本地代理不会在运行中被重载。如设置尚未保存，请先在概览页断开本地代理，再返回此页应用。', 'The local proxy is not reloaded while running. If settings are not yet saved, disconnect it on Overview first, then return here to apply.'))
             .fontSize(this.fs(11)).fontColor(this.p().muted).lineHeight(this.fs(17))
