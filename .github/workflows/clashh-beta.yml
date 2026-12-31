@@ -1,0 +1,238 @@
+name: clashh-beta
+
+# 只打包、不签名、不发商店：在 GitHub-hosted runner 上手动触发构建未签名 Release HAP，
+# 构建成功后上传到固定标签（默认 `clashh-beta`）的预发布 Release，得到点开即下载的直链：
+#   https://github.com/<owner>/<repo>/releases/download/<tag>/<文件名>.hap
+#
+# 入口：仓库页面 → Actions → clashh-beta → Run workflow（tag 默认 clashh-beta）。
+# 同一 Release 同时上传：
+#   - ClashBorbo-v<versionName>-build<versionCode>-<短sha>-release-unsigned.hap（未签名，需自行签名后安装）
+#   - 同名 .sha256
+#   - clashh-kernel-src-v<versionName>-<短sha>.tar.gz + .sha256（GPL-3.0 对应源码，见 docs/build.md）
+#
+# 工具链全部是公开可下载的固定版本，不使用本机路径：
+#   - HarmonyOS Command Line Tools 26.0.1.450（hvigor 6.26.22 / HarmonyOS SDK 26.0.1 Release / API 26，含 NDK）
+#   - go-ohos v1.26.5-beta1（从源码构建，提交锁定）
+#   - mihomo v1.19.36 @ d3dadab（由 proxy_core/src/flclash/init_core.sh 拉取并应用 kernel/patches）
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "预发布 Release 的固定标签（默认 clashh-beta）"
+        required: false
+        default: clashh-beta
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clashh-beta
+  cancel-in-progress: false
+
+env:
+  # 与 hermesh 项目同源的公开 HarmonyOS Command Line Tools 镜像（华为官网下载需登录）。
+  # 26.0.1.450 = CLT 26.0.1 / hvigor 6.26.22 / SDK 26.0.1 Release (API 26)，
+  # 与上游 clashh docs/guide/zero-to-device-install.md 的 DevEco Studio 26.0.1 基准一致。
+  OHOS_SDK_URL: https://github.com/ErBWs/ohos-sdk/releases/download/26.0.1.450
+  OHOS_SDK_SHA256: cd9903e97e8bb5326814799b8616d44aa8fd783ed7d4e1680ae2777c93666327
+  # go-ohos 锁定版本（kernel/README.md、docs/guide/zero-to-device-install.md）
+  OHOS_GO_TAG: v1.26.5-beta1
+  OHOS_GO_COMMIT: 19667c7abfc332f848b5bd1f293e4aeb0e9991a9
+
+jobs:
+  hap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/microsoft /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Linux system library for the HarmonyOS resource compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1-mesa-dev
+
+      - name: Set up host Go (bootstrap for go-ohos)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: proxy_core/src/flclash/go.sum
+
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache go-ohos toolchain and Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/ohos-go
+            ~/.cache/go-build
+          key: ohos-go-${{ env.OHOS_GO_COMMIT }}-${{ hashFiles('proxy_core/src/flclash/go.sum', 'kernel/upstream.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            ohos-go-${{ env.OHOS_GO_COMMIT }}-${{ hashFiles('proxy_core/src/flclash/go.sum', 'kernel/upstream.sh') }}-
+
+      - name: Install HarmonyOS Command Line Tools 26.0.1 (API 26)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$HOME/ohos-sdk"
+          if [ ! -x "$SDK_ROOT/command-line-tools/bin/hvigorw" ]; then
+            TMP_SDK="$(mktemp -d)"
+            for part in aa ab; do
+              curl -fsSL -o "$TMP_SDK/ohos-sdk-linux-amd64.tar.gz.$part" "$OHOS_SDK_URL/ohos-sdk-linux-amd64.tar.gz.$part"
+            done
+            cat "$TMP_SDK"/ohos-sdk-linux-amd64.tar.gz.a[ab] > "$TMP_SDK/ohos-sdk-linux-amd64.tar.gz"
+            echo "$OHOS_SDK_SHA256  $TMP_SDK/ohos-sdk-linux-amd64.tar.gz" | sha256sum -c -
+            mkdir -p "$SDK_ROOT"
+            tar -xzf "$TMP_SDK/ohos-sdk-linux-amd64.tar.gz" -C "$SDK_ROOT"
+            rm -rf "$TMP_SDK"
+          fi
+          CLT="$SDK_ROOT/command-line-tools"
+          chmod +x "$CLT/bin/"* "$CLT/tool/node/bin/"* 2>/dev/null || true
+          cat "$CLT/version.txt"
+          {
+            echo "CLT_DIR=$CLT"
+            echo "DEVECO_SDK_HOME=$CLT/sdk"
+            echo "HOS_SDK_HOME=$CLT/sdk"
+            echo "OHOS_NATIVE_HOME=$CLT/sdk/default/openharmony/native"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$CLT/bin"
+            echo "$CLT/tool/node/bin"
+          } >> "$GITHUB_PATH"
+          "$CLT/tool/node/bin/node" --version
+          "$CLT/bin/ohpm" --version
+          "$CLT/bin/hvigorw" --version
+          df -h /
+
+      - name: Build go-ohos (HarmonyOS Go 1.26.5) toolchain
+        run: |
+          set -euo pipefail
+          GO_ROOT="$HOME/ohos-go"
+          if [ ! -x "$GO_ROOT/bin/go" ]; then
+            git clone -q --depth 1 --branch "$OHOS_GO_TAG" https://github.com/star4277/ohos-go.git "$GO_ROOT"
+            ACTUAL="$(git -C "$GO_ROOT" rev-parse HEAD)"
+            if [ "$ACTUAL" != "$OHOS_GO_COMMIT" ]; then
+              echo "::error::ohos-go HEAD $ACTUAL != pinned $OHOS_GO_COMMIT"
+              exit 1
+            fi
+            (cd "$GO_ROOT/src" && GOROOT_BOOTSTRAP="$(go env GOROOT)" GOTOOLCHAIN=local bash make.bash) > "$RUNNER_TEMP/ohos-go-build.log" 2>&1 \
+              || { tail -40 "$RUNNER_TEMP/ohos-go-build.log"; exit 1; }
+          fi
+          "$GO_ROOT/bin/go" version
+          "$GO_ROOT/bin/go" tool dist list | grep -qx 'openharmony/arm64'
+          echo "GO_OHOS=$GO_ROOT/bin/go" >> "$GITHUB_ENV"
+
+      - name: Fetch pinned mihomo kernel source and apply patches
+        working-directory: proxy_core/src/flclash
+        run: ./init_core.sh
+
+      - name: Build libflclash.so (openharmony/arm64)
+        working-directory: proxy_core/src/flclash
+        run: |
+          set -euo pipefail
+          ./build.sh arm64
+          SO=../../libs/arm64-v8a/libflclash.so
+          file "$SO"
+          file "$SO" | grep -q 'ARM aarch64'
+          "$GO_OHOS" version -m "$SO" | grep -q 'go1.26.5'
+          "$GO_OHOS" version -m "$SO" | grep -q 'GOOS=openharmony'
+          nm -D --defined-only "$SO" | grep -q InitializeModule
+
+      - name: Prepare hvigor project config and install ohpm dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p hvigor
+          cat > hvigor/hvigor-config.json5 <<'EOF'
+          {
+            "modelVersion": "5.1.0",
+            "dependencies": {}
+          }
+          EOF
+          cp build-profile.example.json5 build-profile.json5
+          ohpm install --all
+
+      - name: Assemble unsigned release HAP
+        run: hvigorw --no-daemon --mode module -p product=default -p buildMode=release assembleHap
+
+      - name: Verify HAP and collect release assets
+        id: dist
+        run: |
+          set -euo pipefail
+          HAP=entry/build/default/outputs/default/entry-default-unsigned.hap
+          test -s "$HAP"
+          unzip -l "$HAP" | grep -q 'libs/arm64-v8a/libflclash.so'
+          unzip -p "$HAP" libs/arm64-v8a/libflclash.so > "$RUNNER_TEMP/hap-libflclash.so"
+          go version -m "$RUNNER_TEMP/hap-libflclash.so" | grep -q 'go1.26.5'
+          rm -f "$RUNNER_TEMP/hap-libflclash.so"
+          unzip -p "$HAP" module.json > "$RUNNER_TEMP/hap-module.json"
+          read -r VERSION_NAME VERSION_CODE < <(python3 - <<'PY'
+          import json
+          app = json.load(open("AppScope/app.json5", encoding="utf-8"))["app"]
+          print(app["versionName"], app["versionCode"])
+          PY
+          )
+          python3 - "$RUNNER_TEMP/hap-module.json" "$VERSION_NAME" "$VERSION_CODE" <<'PY'
+          import json, sys
+          app = json.load(open(sys.argv[1], encoding="utf-8"))["app"]
+          assert app["bundleName"] == "com.clashh.app", app.get("bundleName")
+          assert app["versionName"] == sys.argv[2], app.get("versionName")
+          assert str(app["versionCode"]) == sys.argv[3], app.get("versionCode")
+          assert app.get("debug") is False, f"expected release build (debug=false), got {app.get('debug')}"
+          print("HAP ok:", app["bundleName"], app["versionName"], app["versionCode"], "debug=", app["debug"])
+          PY
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NAME="ClashBorbo-v${VERSION_NAME}-build${VERSION_CODE}-${SHORT_SHA}-release-unsigned.hap"
+          DIST="$RUNNER_TEMP/dist"
+          rm -rf "$DIST"
+          mkdir -p "$DIST"
+          cp "$HAP" "$DIST/$NAME"
+          (cd "$DIST" && sha256sum "$NAME" > "$NAME.sha256")
+          ./scripts/package-kernel-source.sh "v${VERSION_NAME}-${SHORT_SHA}" "$DIST"
+          ls -l "$DIST"
+          {
+            echo "HAP_NAME=$NAME"
+            echo "SHORT_SHA=$SHORT_SHA"
+            echo "DIST_DIR=$DIST"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish unsigned HAP to fixed-tag prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-clashh-beta}"
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
+            echo "::error::invalid tag '$TAG'"
+            exit 1
+          fi
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+              --title "ClashBorbo 未签名自动构建（$TAG）" \
+              --notes "手动触发的未签名 Release HAP 自动构建：不签名、不发商店、不是 v* 版本发布。最新构建的 HAP 与对应内核源码直接作为本 Release 的 asset，文件名含构建提交短 SHA。未签名 HAP 需自行签名后安装。"
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$DIST_DIR"/* --clobber
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${HAP_NAME}"
+          {
+            echo "### ClashBorbo 未签名 HAP 构建完成"
+            echo ""
+            echo "- 直链：$URL"
+            echo "- 大小：$(stat -c %s "$DIST_DIR/$HAP_NAME") 字节"
+            echo "- SHA-256：$(cut -d' ' -f1 "$DIST_DIR/$HAP_NAME.sha256")"
+            echo ""
+            echo "同一 Release 的其它 asset：$(basename "$HAP_NAME").sha256、clashh-kernel-src-v*-${SHORT_SHA}.tar.gz(.sha256)。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HAP direct link: $URL"
