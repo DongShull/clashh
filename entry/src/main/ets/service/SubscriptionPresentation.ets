@@ -9,10 +9,12 @@ export function canAutomaticallyCheck(profile: Profile): boolean {
 
 export function subscriptionRowKey(profile: Profile, hasRescue: boolean = false, cleanupPending: boolean = false): string {
   const quota = profile.extra;
+  const cfg = profile.desktopConfigOverride;
   return JSON.stringify([profile.uid, profile.name, profile.desc ?? '', profile.url ?? '',
     profile.updated ?? 0, profile.pinnedAt ?? 0, profile.autoUpdate === true, profile.lastCheckAt ?? 0,
     profile.lastCheckResult ?? 'never', quota?.upload ?? null, quota?.download ?? null,
-    quota?.total ?? null, quota?.expire ?? null, hasRescue, cleanupPending]);
+    quota?.total ?? null, quota?.expire ?? null, hasRescue, cleanupPending,
+    profile.desktopRuleOverride?.length ?? -1, cfg?.['log-level'] ?? '', cfg?.['unified-delay'] ?? '']);
 }
 
 /** 置顶优先；未置顶的当前配置仍靠前，其余保持索引原顺序，不改写配置选择。 */

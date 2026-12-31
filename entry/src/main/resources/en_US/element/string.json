@@ -2699,6 +2699,438 @@
     {
       "name": "home_ip_hide",
       "value": "Hide IP"
+    },
+    {
+      "name": "config_new_yaml",
+      "value": "New YAML"
+    },
+    {
+      "name": "config_editor_section_title",
+      "value": "YAML & Rules"
+    },
+    {
+      "name": "config_editor_yaml_edit",
+      "value": "Edit local YAML"
+    },
+    {
+      "name": "config_editor_yaml_view",
+      "value": "View source YAML"
+    },
+    {
+      "name": "config_editor_yaml_new_title",
+      "value": "New local YAML"
+    },
+    {
+      "name": "config_editor_yaml_copy_title",
+      "value": "Save as local profile"
+    },
+    {
+      "name": "config_editor_yaml_copy_action",
+      "value": "Copy as local profile"
+    },
+    {
+      "name": "config_editor_yaml_copy_suffix",
+      "value": " local copy"
+    },
+    {
+      "name": "config_editor_yaml_edit_subtitle",
+      "value": "Validate before saving; supports large-file paging and local drafts"
+    },
+    {
+      "name": "config_editor_yaml_view_subtitle",
+      "value": "Redacted read-only view; copy to a local profile to edit"
+    },
+    {
+      "name": "config_editor_rules_title",
+      "value": "Rule overrides"
+    },
+    {
+      "name": "config_editor_rules_inherit",
+      "value": "Inheriting source rules"
+    },
+    {
+      "name": "config_editor_rules_count",
+      "value": "%d override rules saved"
+    },
+    {
+      "name": "config_editor_params_title",
+      "value": "Parameter overrides"
+    },
+    {
+      "name": "config_editor_params_inherit_all",
+      "value": "Inheriting all source values"
+    },
+    {
+      "name": "config_editor_params_summary",
+      "value": "Log %s · Unified delay %s"
+    },
+    {
+      "name": "config_editor_preview_title",
+      "value": "Effective preview & diff"
+    },
+    {
+      "name": "config_editor_preview_subtitle",
+      "value": "Inspect prepared request, diff from source and last applied snapshot"
+    },
+    {
+      "name": "config_editor_yaml_warning",
+      "value": "YAML may contain proxy credentials. Edited locally only; never logged or uploaded."
+    },
+    {
+      "name": "config_editor_yaml_placeholder",
+      "value": "Enter complete Clash YAML (proxies, proxy-groups, rules, etc.)"
+    },
+    {
+      "name": "config_editor_validate",
+      "value": "Validate"
+    },
+    {
+      "name": "config_editor_validated",
+      "value": "Validated"
+    },
+    {
+      "name": "config_editor_validating",
+      "value": "Validating…"
+    },
+    {
+      "name": "config_editor_validate_ok",
+      "value": "Passed structure and core validation; nothing saved or applied yet."
+    },
+    {
+      "name": "config_editor_validate_failed",
+      "value": "Validation failed; original profile unchanged: %s"
+    },
+    {
+      "name": "config_editor_preview_diff",
+      "value": "Preview diff"
+    },
+    {
+      "name": "config_editor_hide_diff",
+      "value": "Hide diff"
+    },
+    {
+      "name": "config_editor_diff_title",
+      "value": "Pre-save diff preview (redacted by default)"
+    },
+    {
+      "name": "config_editor_diff_empty",
+      "value": "No visible top-level differences."
+    },
+    {
+      "name": "config_editor_save_draft",
+      "value": "Save draft"
+    },
+    {
+      "name": "config_editor_draft_saved",
+      "value": "Draft saved locally; not applied."
+    },
+    {
+      "name": "config_editor_draft_restored",
+      "value": "Restored saved local draft; not applied."
+    },
+    {
+      "name": "config_editor_discard_draft",
+      "value": "Discard & reread"
+    },
+    {
+      "name": "config_editor_discard_confirm",
+      "value": "Delete this saved local draft and discard unsaved changes? The source profile is unchanged."
+    },
+    {
+      "name": "config_editor_discard_done",
+      "value": "Draft discarded and source reread."
+    },
+    {
+      "name": "config_editor_unsaved_confirm",
+      "value": "You have unsaved edits. Leave without saving?"
+    },
+    {
+      "name": "config_editor_save_source_confirm",
+      "value": "VPN must be disconnected. Validates and replaces this local YAML while preserving rule and parameter overrides; failures restore the previous source."
+    },
+    {
+      "name": "config_editor_save_source_ok",
+      "value": "Local YAML validated and saved."
+    },
+    {
+      "name": "config_editor_create_ok",
+      "value": "Saved as a separate local profile; existing profiles unchanged."
+    },
+    {
+      "name": "config_editor_save_local",
+      "value": "Save local profile"
+    },
+    {
+      "name": "config_editor_save_changes",
+      "value": "Save changes"
+    },
+    {
+      "name": "config_editor_large_file_banner",
+      "value": "Large-file paged mode (%d lines, page %d / %d, L%d–L%d)"
+    },
+    {
+      "name": "config_editor_large_file_hint",
+      "value": "Edits up to 200 lines per page for smooth input; switching pages, validating or saving splices and validates the full YAML."
+    },
+    {
+      "name": "config_editor_search_placeholder",
+      "value": "Find keyword to jump to line (e.g. rules, proxies, domain)"
+    },
+    {
+      "name": "config_editor_search_action",
+      "value": "Find"
+    },
+    {
+      "name": "config_editor_search_empty",
+      "value": "No matching lines found."
+    },
+    {
+      "name": "config_editor_page_prev",
+      "value": "Prev"
+    },
+    {
+      "name": "config_editor_page_next",
+      "value": "Next"
+    },
+    {
+      "name": "config_editor_summary_bar",
+      "value": "%d proxies · %d groups · %d rules · %d top-level keys"
+    },
+    {
+      "name": "config_editor_reveal_sensitive",
+      "value": "Reveal sensitive"
+    },
+    {
+      "name": "config_editor_hide_sensitive",
+      "value": "Hide sensitive"
+    },
+    {
+      "name": "config_editor_reveal_confirm",
+      "value": "May reveal proxy credentials, subscription URLs and servers. Displayed locally only, never logged or uploaded. Hide before sharing screenshots."
+    },
+    {
+      "name": "config_editor_rules_hint",
+      "value": "One rule per line in priority order. Source YAML and URL remain untouched and survive subscription updates."
+    },
+    {
+      "name": "config_editor_rules_mode_structured",
+      "value": "Structured"
+    },
+    {
+      "name": "config_editor_rules_mode_text",
+      "value": "Raw text"
+    },
+    {
+      "name": "config_editor_rule_type",
+      "value": "Rule type"
+    },
+    {
+      "name": "config_editor_rule_target",
+      "value": "Target policy"
+    },
+    {
+      "name": "config_editor_rule_value_placeholder",
+      "value": "Match value (e.g. example.com, 192.168.0.0/16, 443)"
+    },
+    {
+      "name": "config_editor_rule_match_no_value",
+      "value": "MATCH takes no match value"
+    },
+    {
+      "name": "config_editor_rule_add",
+      "value": "Add rule"
+    },
+    {
+      "name": "config_editor_rule_update",
+      "value": "Update rule"
+    },
+    {
+      "name": "config_editor_rule_cancel_edit",
+      "value": "Cancel"
+    },
+    {
+      "name": "config_editor_rule_filter_placeholder",
+      "value": "Filter draft rules (up to 100 shown; raw text keeps all)"
+    },
+    {
+      "name": "config_editor_rule_advanced_hint",
+      "value": "Edit this advanced rule in Raw text mode."
+    },
+    {
+      "name": "config_editor_rule_move_up",
+      "value": "Move up"
+    },
+    {
+      "name": "config_editor_rule_move_down",
+      "value": "Move down"
+    },
+    {
+      "name": "config_editor_rule_apply",
+      "value": "Validate & apply"
+    },
+    {
+      "name": "config_editor_rule_inherit_action",
+      "value": "Inherit source"
+    },
+    {
+      "name": "config_editor_rule_apply_confirm",
+      "value": "Validates in core and saves independent rules. Current profile reloads safely with automatic rollback on failure."
+    },
+    {
+      "name": "config_editor_rule_inherit_confirm",
+      "value": "Clear rule overrides and inherit the source profile rules?"
+    },
+    {
+      "name": "config_editor_rule_apply_ok",
+      "value": "Rule override validated and applied; source unchanged."
+    },
+    {
+      "name": "config_editor_rule_inherit_ok",
+      "value": "Restored source profile rules."
+    },
+    {
+      "name": "config_editor_rule_diff_stats",
+      "value": "%d before → %d after (+%d / -%d)"
+    },
+    {
+      "name": "config_editor_rule_diff_reordered",
+      "value": "%d rules total; priority order changed only"
+    },
+    {
+      "name": "config_editor_params_hint",
+      "value": "Overrides log level and unified delay only. Source YAML, listeners and safety policies remain unchanged and survive updates."
+    },
+    {
+      "name": "config_editor_param_log_level",
+      "value": "Log level (log-level)"
+    },
+    {
+      "name": "config_editor_param_unified_delay",
+      "value": "Unified delay (unified-delay)"
+    },
+    {
+      "name": "config_editor_param_inherit",
+      "value": "Inherit source"
+    },
+    {
+      "name": "config_editor_param_on",
+      "value": "On"
+    },
+    {
+      "name": "config_editor_param_off",
+      "value": "Off"
+    },
+    {
+      "name": "config_editor_param_reset",
+      "value": "Inherit all"
+    },
+    {
+      "name": "config_editor_param_apply_confirm",
+      "value": "Validates and saves per-profile parameters. Current profile reloads safely with automatic rollback on failure."
+    },
+    {
+      "name": "config_editor_param_apply_ok",
+      "value": "Parameter overrides validated and saved; source unchanged."
+    },
+    {
+      "name": "config_editor_preview_tab_prepared",
+      "value": "Prepared"
+    },
+    {
+      "name": "config_editor_preview_tab_diff",
+      "value": "Diff"
+    },
+    {
+      "name": "config_editor_preview_tab_applied",
+      "value": "Applied"
+    },
+    {
+      "name": "config_editor_preview_note",
+      "value": "Prepared uses the real loader builder (overrides + safety policy). Applied shows the latest successful downlink snapshot. Redacted by default."
+    },
+    {
+      "name": "config_editor_preview_fallback_note",
+      "value": "Profile exceeds RPC single-frame preview limit; showing local redacted effective preview instead."
+    },
+    {
+      "name": "config_editor_preview_no_applied",
+      "value": "No successful downlink snapshot recorded for this profile on this core host."
+    },
+    {
+      "name": "config_editor_preview_truncated",
+      "value": "Up to 200,000 characters shown"
+    },
+    {
+      "name": "config_editor_preview_failed",
+      "value": "Preview unavailable; no profile was changed: %s"
+    },
+    {
+      "name": "config_editor_err_conflict",
+      "value": "Source file changed; nothing overwritten. Keep the draft or discard and reread before saving."
+    },
+    {
+      "name": "config_editor_err_core_invalid",
+      "value": "Core validation failed (invalid YAML syntax, proxy or rule); changes did not take effect."
+    },
+    {
+      "name": "config_editor_err_name_invalid",
+      "value": "Profile name must be 1–80 characters."
+    },
+    {
+      "name": "config_editor_err_local_only",
+      "value": "Remote subscriptions cannot be edited directly; copy as a local profile or use rule/parameter overrides."
+    },
+    {
+      "name": "config_editor_err_profile_unavailable",
+      "value": "This profile has a pending recovery or cleanup snapshot; resolve it in the list first."
+    },
+    {
+      "name": "config_editor_err_rollback_failed",
+      "value": "Apply failed and rollback is unconfirmed. Check the safety snapshot before making further changes."
+    },
+    {
+      "name": "config_editor_err_rule_target",
+      "value": "Invalid rule type or target policy; choose a policy defined in this profile."
+    },
+    {
+      "name": "config_editor_err_rule_value",
+      "value": "Rule match value is required, max 512 chars, without commas or newlines."
+    },
+    {
+      "name": "config_editor_err_rule_port",
+      "value": "Invalid port value (expected 1–65535 or range such as 80-443)."
+    },
+    {
+      "name": "config_editor_err_rule_duplicate",
+      "value": "Duplicate rule already exists in the draft."
+    },
+    {
+      "name": "config_editor_err_rule_limit",
+      "value": "Independent rule limit of 2,000 reached."
+    },
+    {
+      "name": "config_editor_err_rule_invalid",
+      "value": "Rule override is invalid (max 1,024 chars/line, 2,000 rules, no control chars); not applied."
+    },
+    {
+      "name": "config_editor_err_param_invalid",
+      "value": "Only verified log-level and unified-delay overrides are allowed; not applied."
+    },
+    {
+      "name": "config_editor_err_preview_too_large",
+      "value": "Configuration exceeds single-frame preview size limit."
+    },
+    {
+      "name": "config_editor_err_too_large",
+      "value": "Configuration exceeds the 10 MiB limit; not read or saved."
+    },
+    {
+      "name": "config_editor_err_provider_path",
+      "value": "Local provider file path is outside allowed safe paths; validation failed."
+    },
+    {
+      "name": "config_editor_err_requires_offline",
+      "value": "Disconnect VPN before saving local source YAML; rule and parameter overrides support live controlled reload."
     }
   ]
 }

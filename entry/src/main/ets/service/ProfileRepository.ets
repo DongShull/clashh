@@ -461,18 +461,22 @@ export class ProfileRepository {
     });
   }
 
-  /** 草稿校验只读：结构 + 内核配置解析；真正生效仍由用户显式应用。 */
-  async checkDesktopContent(content: string): Promise<void> {
+  /** 草稿校验只读：结构 + 已有覆写合并 + 内核配置解析；真正生效仍由用户显式应用。 */
+  async checkDesktopContent(content: string, rulesOverride?: string[],
+    configOverride?: Record<string, Object | undefined>): Promise<void> {
     return profileQueue.run(async (): Promise<void> => {
       return this.withMutation(async (leaseToken: number): Promise<void> => {
-        await this.validateDesktopContent(content, leaseToken);
+        await this.validateDesktopContent(content, leaseToken, rulesOverride, configOverride);
       });
     });
   }
 
-  private async validateDesktopContent(content: string, leaseToken: number): Promise<void> {
+  private async validateDesktopContent(content: string, leaseToken: number, rulesOverride?: string[],
+    configOverride?: Record<string, Object | undefined>): Promise<void> {
     await this.validateConfigContent(content);
     const parsed = await parseConfigContentAsync(content);
+    applyDesktopConfigOverride(parsed, configOverride);
+    applyDesktopRuleOverride(parsed, rulesOverride);
     sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
     await validateDesktopDraft(this.context as common.UIAbilityContext, JSON.stringify(parsed), leaseToken);
   }

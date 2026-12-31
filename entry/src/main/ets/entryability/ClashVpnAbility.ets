@@ -917,16 +917,15 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.Load:
         return this.loadProfile(this.stringParam(request, 0, I18n.t('rpc_param_profile')), '',
           typeof request.params[1] === 'string' ? request.params[1] as string : '');
-      case RpcMethod.PreviewProfile:
-        if (deviceInfo.deviceType !== '2in1') throw new Error('DESKTOP_PREVIEW_UNSUPPORTED');
+      case RpcMethod.PreviewProfile: {
         const previewId = this.stringParam(request, 0, I18n.t('rpc_param_profile'));
         if (!/^[A-Za-z0-9_-]+$/.test(previewId)) throw new Error('DESKTOP_PREVIEW_PROFILE_INVALID');
         const previewOptions = JSON.parse(this.stringParam(request, 2, 'runtime options')) as OptionState;
         if (previewOptions === null || typeof previewOptions !== 'object') throw new Error('DESKTOP_PREVIEW_OPTIONS_INVALID');
-        this.validateDesktopOptions(previewOptions);
+        this.validatePreviewOptions(previewOptions);
         return this.loadProfile(previewId, '', typeof request.params[1] === 'string' ? request.params[1] as string : '', true, previewOptions);
+      }
       case RpcMethod.QueryAppliedProfile:
-        if (deviceInfo.deviceType !== '2in1') throw new Error('DESKTOP_PREVIEW_UNSUPPORTED');
         return this.configPreviewResponse(this.appliedConfigRequest, this.loadedProfileId, this.appliedDnsOverride, 'applied-request');
       case RpcMethod.StartClash:
         return this.startCore();
@@ -1394,6 +1393,12 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     }
   }
 
+  private validatePreviewOptions(options: OptionState): void {
+    if (options.mixedPort !== undefined && (!Number.isInteger(options.mixedPort) || options.mixedPort < 1024 || options.mixedPort > 65535)) throw new Error('PORT_RANGE');
+    if (options.mode !== undefined && !['', 'rule', 'global', 'direct'].includes(options.mode)) throw new Error('DESKTOP_PREVIEW_OPTIONS_INVALID');
+    this.validateDesktopOptions(options);
+  }
+
   private validateDesktopOptions(options: OptionState): void {
     if (deviceInfo.deviceType !== '2in1') return;
     if (options.mtu !== undefined && (!Number.isInteger(options.mtu) || options.mtu < 1280 || options.mtu > 1500)) throw new Error('DESKTOP_MTU_RANGE');
@@ -1453,7 +1458,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       throw new Error(I18n.t('vpn_profile_invalid_yaml'));
     }
     lap('parseYaml');
-    if (deviceInfo.deviceType === '2in1') {
+    {
       let desktopRules: string[] | undefined;
       let desktopConfig: Record<string, Object | undefined> | undefined;
       if (desktopRulesEnvelope.length > 0) {
@@ -1475,8 +1480,6 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       applyDesktopRuleOverride(rawConfig, desktopRules);
       if (!validDesktopConfigOverride(desktopConfig)) throw new Error('DESKTOP_CONFIG_OVERRIDE_INVALID');
       applyDesktopConfigOverride(rawConfig, desktopConfig);
-    } else if (desktopRulesEnvelope.length > 0) {
-      throw new Error('DESKTOP_RULE_OVERRIDE_UNSUPPORTED');
     }
     sanitizeSubscriptionConfig(rawConfig, options.mixedPort ?? 0, profileId);
     // 参考内核并不导出 setState，运行参数应在加载配置时合并，
