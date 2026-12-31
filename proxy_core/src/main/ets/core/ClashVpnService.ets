@@ -27,6 +27,9 @@ import { RpcMethod, RpcRequest, RpcResult } from './RpcProtocol';
 /** 默认 VPN 参数（与 Go 内核 state 保持一致） */
 export const DEFAULT_TUN_IP = '172.19.0.1';
 export const DEFAULT_DNS = '172.19.0.2';
+export const DEFAULT_TUN_IPV6 = 'fdfe:dcba:9876::1';
+export const DEFAULT_TUN_IPV6_PREFIX = 126;
+export const DEFAULT_DNS_IPV6 = 'fdfe:dcba:9876::2';
 export const DEFAULT_MTU = 1400;
 /** 单连接同时处理的帧数上限：超过按「服务端繁忙」回错误，不无界并发。 */
 export const RPC_SERVER_MAX_INFLIGHT_FRAMES: number = 64;
@@ -346,12 +349,13 @@ export abstract class ClashVpnService {
 
   /**
    * 构建 VPN 配置（子类可覆盖）
-   * 使用官方 VpnConfig：addresses 为 LinkAddress 数组
+   * 使用官方 VpnConfig：addresses 为 LinkAddress 数组。
+   * 默认仅开启 IPv4；显式传入 enableIpv6=true 时追加双栈 IPv6 地址、默认路由与虚拟 DNS。
    */
-  protected buildVpnConfig(): vpnExtension.VpnConfig {
-    const netAddr: connection.NetAddress = { address: DEFAULT_TUN_IP };
+  protected buildVpnConfig(enableIpv6: boolean = false): vpnExtension.VpnConfig {
+    const netAddr: connection.NetAddress = { address: DEFAULT_TUN_IP, family: 1 };
     const linkAddr: connection.LinkAddress = { address: netAddr, prefixLength: 30 };
-    const defaultAddress: connection.NetAddress = { address: '0.0.0.0' };
+    const defaultAddress: connection.NetAddress = { address: '0.0.0.0', family: 1 };
     const defaultRoute: connection.RouteInfo = {
       interface: '',
       destination: { address: defaultAddress, prefixLength: 0 },
@@ -359,7 +363,7 @@ export abstract class ClashVpnService {
       hasGateway: false,
       isDefaultRoute: true
     };
-    return {
+    const config: vpnExtension.VpnConfig = {
       addresses: [linkAddr],
       dnsAddresses: [DEFAULT_DNS],
       routes: [defaultRoute],
@@ -367,5 +371,22 @@ export abstract class ClashVpnService {
       isIPv4Accepted: true,
       isIPv6Accepted: false
     } as vpnExtension.VpnConfig;
+    if (enableIpv6) {
+      const netAddr6: connection.NetAddress = { address: DEFAULT_TUN_IPV6, family: 2 };
+      const linkAddr6: connection.LinkAddress = { address: netAddr6, prefixLength: DEFAULT_TUN_IPV6_PREFIX };
+      const defaultAddress6: connection.NetAddress = { address: '::', family: 2 };
+      const defaultRoute6: connection.RouteInfo = {
+        interface: '',
+        destination: { address: defaultAddress6, prefixLength: 0 },
+        gateway: defaultAddress6,
+        hasGateway: false,
+        isDefaultRoute: true
+      };
+      config.addresses.push(linkAddr6);
+      config.routes?.push(defaultRoute6);
+      config.dnsAddresses?.push(DEFAULT_DNS_IPV6);
+      config.isIPv6Accepted = true;
+    }
+    return config;
   }
 }

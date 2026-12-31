@@ -6,7 +6,9 @@ export {
   RPC_FRAME_DELIMITER, RPC_MAX_FRAME_BYTES, RPC_MAX_BUFFER_BYTES
 } from './src/main/ets/core/RpcFraming';
 export { SocketProxyService } from './src/main/ets/core/SocketProxyService';
-export { ClashVpnService, DEFAULT_TUN_IP, DEFAULT_DNS, DEFAULT_MTU } from './src/main/ets/core/ClashVpnService';
+export {
+  ClashVpnService, DEFAULT_TUN_IP, DEFAULT_DNS, DEFAULT_TUN_IPV6, DEFAULT_TUN_IPV6_PREFIX, DEFAULT_DNS_IPV6, DEFAULT_MTU
+} from './src/main/ets/core/ClashVpnService';
 
 // 数据模型
 export { Proxy, ProxyType, ProxyGroup, DelayHistory, isProxyGroup } from './src/main/ets/models/Proxy';

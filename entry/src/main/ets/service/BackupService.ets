@@ -52,6 +52,8 @@ export class BackupService {
       const result: BackupSettings = { language: String(await s.get('language', 'auto')), theme: String(await s.get('theme', 'auto')),
         dns: String(await s.get('dns', '')), mixedPort: Number(await s.get('mixedPort', 7890)),
         mode: String(await s.get('mode', '')), domesticDirect: Boolean(await s.get('domesticDirect', true)) };
+      const rawIpv6 = await s.get('ipv6', '');
+      if (typeof rawIpv6 === 'boolean') result.ipv6 = rawIpv6;
       if (extraOfflineGuard !== null) result.desktopMtu = Number(await s.get('desktopMtu', 1400));
       return result;
     } catch (error) {
@@ -75,6 +77,7 @@ export class BackupService {
       await s.put('mixedPort', whitelisted.mixedPort);
       await s.put('mode', whitelisted.mode);
       await s.put('domesticDirect', whitelisted.domesticDirect);
+      if (value.ipv6 !== undefined) await s.put('ipv6', value.ipv6);
       if (extraOfflineGuard !== null && value.desktopMtu !== undefined) await s.put('desktopMtu', value.desktopMtu);
       await s.flush();
     } catch (error) {
@@ -174,8 +177,14 @@ export class BackupService {
         if (settingsChanged) {
           try {
             injectBackupFault('before_settings_rollback');
-            // 回滚写回先前快照，不要求旧值恰好能作为合法备份值；仍只触碰固定六键。
-            await this.putSettings(oldSettings, false);
+            // 回滚写回先前快照，不要求旧值恰好能作为合法备份值；仍只触碰受支持键。
+            const rollbackSettings: BackupSettings = {
+              language: oldSettings.language, theme: oldSettings.theme, dns: oldSettings.dns,
+              mixedPort: oldSettings.mixedPort, mode: oldSettings.mode, domesticDirect: oldSettings.domesticDirect,
+              desktopMtu: oldSettings.desktopMtu,
+              ipv6: oldSettings.ipv6 !== undefined ? oldSettings.ipv6 : (doc.settings.ipv6 !== undefined ? false : undefined)
+            };
+            await this.putSettings(rollbackSettings, false);
           } catch (_) { throw new Error('backup_settings_rollback_failed'); }
         }
         throw error as Error;

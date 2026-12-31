@@ -168,10 +168,11 @@ export async function readDesktopNetworkSettings(context: common.Context): Promi
     const mode = String(await store.get('mode', ''));
     const domesticDirect = Boolean(await store.get('domesticDirect', true));
     const mtu = Number(await store.get('desktopMtu', 1400));
+    const ipv6 = Boolean(await store.get('ipv6', false));
     if (!Number.isInteger(mixedPort) || mixedPort < 1024 || mixedPort > 65535 ||
       !Number.isInteger(mtu) || mtu < 1280 || mtu > 1500 ||
       (mode !== '' && mode !== 'rule' && mode !== 'global' && mode !== 'direct')) throw new Error('DESKTOP_SETTINGS_INVALID_BASELINE');
-    return { mixedPort: mixedPort, dns: dns, mode: mode, domesticDirect: domesticDirect, mtu: mtu };
+    return { mixedPort: mixedPort, dns: dns, mode: mode, domesticDirect: domesticDirect, mtu: mtu, ipv6: ipv6 };
   } catch (error) {
     throw error as Error;
   }
@@ -192,6 +193,7 @@ export async function saveDesktopNetworkSettings(context: common.Context, data: 
     await store.put('mode', mode);
     await store.put('domesticDirect', data.domesticDirect);
     await store.put('desktopMtu', checkedMtu);
+    await store.put('ipv6', data.ipv6 === true);
     await store.flush();
   } catch (error) {
     throw error as Error;
@@ -442,6 +444,7 @@ export class DesktopCoreService {
       }
       previous = await readDesktopNetworkSettings(ctx);
       if (current.phase === 'connected' && current.kind === 'tun' && (previous.mtu ?? 1400) !== (settings.mtu ?? 1400)) throw new Error('DESKTOP_MTU_RECONNECT_REQUIRED');
+      if (current.phase === 'connected' && current.kind === 'tun' && (previous.ipv6 === true) !== (settings.ipv6 === true)) throw new Error('IPV6_RECONNECT_REQUIRED');
     } catch (error) {
       if (settingsLease !== 0) releaseProfileLease(settingsLease);
       this.patch({ phase: current.phase, error: current.error });
@@ -534,7 +537,8 @@ export class DesktopCoreService {
         'mode': settings.mode.length > 0 ? settings.mode : 'rule',
         'mixedPort': settings.mixedPort,
         'domesticDirect': settings.domesticDirect,
-        'mtu': settings.mtu ?? 1400
+        'mtu': settings.mtu ?? 1400,
+        'ipv6': settings.ipv6 === true
       };
       if (settings.dns.length > 0) options['dns'] = settings.dns;
       await this.client.request(RpcMethod.SetOptionState,
