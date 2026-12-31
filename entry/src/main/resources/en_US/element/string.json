@@ -1801,10 +1801,6 @@
       "value": "Switch to %s tab"
     },
     {
-      "name": "tools_empty_desc",
-      "value": ""
-    },
-    {
       "name": "tools_about_desc",
       "value": "Version and details"
     },

@@ -30,7 +30,7 @@ type ToolRoute = 'connections' | 'logs' | 'requests' | 'resources' | 'settings' 
 interface MoreItem {
   icon: Resource;
   title: Resource;
-  desc: Resource;
+  desc?: Resource;
   route: ToolRoute;
 }
 
@@ -38,6 +38,22 @@ interface MoreGroup {
   key: string;
   title: ResourceStr;
   items: MoreItem[];
+}
+
+class AccessibilityDescModifier<T extends CommonAttribute> implements AttributeModifier<T> {
+  private readonly desc?: Resource;
+
+  constructor(desc?: Resource) {
+    this.desc = desc;
+  }
+
+  applyNormalAttribute(instance: T): void {
+    if (this.desc !== undefined) {
+      instance.accessibilityDescription(this.desc);
+    } else {
+      instance.accessibilityDescription('');
+    }
+  }
 }
 
 @Component
@@ -74,9 +90,9 @@ export struct MorePage {
       key: 'information',
       title: $r('app.string.settings_group_about'),
       items: [
-        { icon: $r('sys.symbol.info_circle_fill'), title: $r('app.string.about_title'), desc: $r('app.string.tools_empty_desc'), route: 'about' },
-        { icon: $r('sys.symbol.clock_arrow_2_circlepath'), title: $r('app.string.experience_changelog'), desc: $r('app.string.tools_empty_desc'), route: 'changelog' },
-        { icon: $r('sys.symbol.lock_fill'), title: $r('app.string.privacy_title'), desc: $r('app.string.tools_empty_desc'), route: 'privacy' },
+        { icon: $r('sys.symbol.info_circle_fill'), title: $r('app.string.about_title'), route: 'about' },
+        { icon: $r('sys.symbol.clock_arrow_2_circlepath'), title: $r('app.string.experience_changelog'), route: 'changelog' },
+        { icon: $r('sys.symbol.lock_fill'), title: $r('app.string.privacy_title'), route: 'privacy' },
       ]
     }
   ];
@@ -196,13 +212,15 @@ export struct MorePage {
         this.EntryContent(item)
       }.width('100%').height(64).padding(14).borderRadius(0)
         .backgroundColor(Color.Transparent).focusable(true)
-        .accessibilityText(item.title).accessibilityDescription(item.desc)
+        .accessibilityText(item.title)
+        .attributeModifier(new AccessibilityDescModifier<ButtonAttribute>(item.desc))
         .onClick(() => { void this.openEntry(item.route); })
     } else {
       Row() {
         this.EntryContent(item)
       }.padding(14).width('100%')
-        .accessibilityText(item.title).accessibilityDescription(item.desc)
+        .accessibilityText(item.title)
+        .attributeModifier(new AccessibilityDescModifier<RowAttribute>(item.desc))
         .onClick(() => { void this.openEntry(item.route); })
     }
   }
@@ -213,7 +231,7 @@ export struct MorePage {
       SymbolGlyph(item.icon).fontSize(21).fontColor([$r('app.color.brand')])
       Column({ space: 2 }) {
         Text(item.title).fontSize(15).fontColor($r('sys.color.font_primary'))
-        if (item.route !== 'about' && item.route !== 'changelog' && item.route !== 'privacy') {
+        if (item.desc !== undefined) {
           Text(item.desc).fontSize(11).fontColor($r('sys.color.font_secondary'))
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
