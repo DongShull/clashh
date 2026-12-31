@@ -64,7 +64,7 @@ export class BackupService {
 
   private async putSettings(value: BackupSettings, requireSupported: boolean): Promise<void> {
     if (requireSupported && !validBackupSettings(value)) throw new Error('backup_invalid');
-    // 仅六个通用键和可选 PC MTU；旧备份未含 MTU 时保留本机值，手机始终忽略。
+    // 六个通用键及可选 IPv6、PC MTU。旧备份缺少可选键时保留本机值。
     const whitelisted: BackupSettings = {
       language: value.language, theme: value.theme, dns: value.dns,
       mixedPort: value.mixedPort, mode: value.mode, domesticDirect: value.domesticDirect

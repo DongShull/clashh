@@ -16,6 +16,8 @@ test('versioned authenticated envelope validates magic, version, salt and length
 test('backup settings validates runtime locale, types and port limits', () => {
  const settings = {language:'zh-CN',theme:'auto',dns:'',mixedPort:7890,mode:'rule',domesticDirect:true};
  assert.equal(api.validBackupSettings(settings),true);
+ assert.equal(api.validBackupSettings({...settings,ipv6:true}),true);
+ assert.equal(api.validBackupSettings({...settings,ipv6:'false'}),false);
  for (const patch of [{language:'zh_CN'},{mixedPort:0},{mixedPort:65536},{mode:'unexpected'},{domesticDirect:'true'}]) assert.equal(api.validBackupSettings({...settings,...patch}),false);
 });
 test('password and profile identifiers have strict bounds', () => {

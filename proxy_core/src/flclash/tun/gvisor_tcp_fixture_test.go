@@ -11,19 +11,32 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/header"
 	"github.com/metacubex/gvisor/pkg/tcpip/link/channel"
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
+	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv6"
 	vstack "github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
 )
 
-// In-memory, raw IPv4 packets exercise the same linked gVisor TCP transport
+// In-memory, raw IP packets exercise the same linked gVisor TCP transport
 // without connecting to any real endpoint. This does not model Huawei FD APIs.
 func TestGVisorRawIPv4TCPEcho(t *testing.T) {
+	testRawTCPEcho(t, false)
+}
+
+func TestGVisorRawIPv6TCPEcho(t *testing.T) {
+	testRawTCPEcho(t, true)
+}
+
+func testRawTCPEcho(t *testing.T, v6 bool) {
+	protocol, factory, subnet, prefixLen := ipv4.ProtocolNumber, ipv4.NewProtocol, header.IPv4EmptySubnet, 24
+	if v6 {
+		protocol, factory, subnet, prefixLen = ipv6.ProtocolNumber, ipv6.NewProtocol, header.IPv6EmptySubnet, 64
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	const nic = tcpip.NICID(1)
 	makeEndpoint := func(last byte) (*vstack.Stack, *channel.Endpoint, tcpip.Address) {
 		s := vstack.New(vstack.Options{
-			NetworkProtocols:   []vstack.NetworkProtocolFactory{ipv4.NewProtocol},
+			NetworkProtocols:   []vstack.NetworkProtocolFactory{factory},
 			TransportProtocols: []vstack.TransportProtocolFactory{tcp.NewProtocol},
 		})
 		ep := channel.New(32, 1400, "")
@@ -31,12 +44,15 @@ func TestGVisorRawIPv4TCPEcho(t *testing.T) {
 			t.Fatal(err)
 		}
 		address := tcpip.AddrFrom4([4]byte{192, 0, 2, last})
+		if v6 {
+			address = tcpip.AddrFrom16([16]byte{0xfd, 0xfe, 15: last})
+		}
 		if err := s.AddProtocolAddress(nic, tcpip.ProtocolAddress{
-			Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: address, PrefixLen: 24},
+			Protocol: protocol, AddressWithPrefix: tcpip.AddressWithPrefix{Address: address, PrefixLen: prefixLen},
 		}, vstack.AddressProperties{}); err != nil {
 			t.Fatal(err)
 		}
-		s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nic}})
+		s.SetRouteTable([]tcpip.Route{{Destination: subnet, NIC: nic}})
 		return s, ep, address
 	}
 	client, clientEP, _ := makeEndpoint(1)
@@ -51,7 +67,7 @@ func TestGVisorRawIPv4TCPEcho(t *testing.T) {
 				return
 			}
 			packet := vstack.NewPacketBuffer(vstack.PacketBufferOptions{Payload: raw.ToBuffer()})
-			to.InjectInbound(ipv4.ProtocolNumber, packet)
+			to.InjectInbound(protocol, packet)
 			packet.DecRef()
 			raw.DecRef()
 		}
@@ -61,7 +77,7 @@ func TestGVisorRawIPv4TCPEcho(t *testing.T) {
 
 	const payload = "ClashH synthetic TUN TCP echo"
 	target := tcpip.FullAddress{NIC: nic, Addr: serverAddress, Port: 8080}
-	listener, err := gonet.ListenTCP(server, target, ipv4.ProtocolNumber)
+	listener, err := gonet.ListenTCP(server, target, protocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +92,7 @@ func TestGVisorRawIPv4TCPEcho(t *testing.T) {
 		}
 		serverResult <- err
 	}()
-	conn, err := gonet.DialContextTCP(ctx, client, target, ipv4.ProtocolNumber)
+	conn, err := gonet.DialContextTCP(ctx, client, target, protocol)
 	if err != nil {
 		t.Fatal(err)
 	}

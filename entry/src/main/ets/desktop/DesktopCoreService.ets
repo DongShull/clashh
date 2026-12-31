@@ -168,7 +168,7 @@ export async function readDesktopNetworkSettings(context: common.Context): Promi
     const mode = String(await store.get('mode', ''));
     const domesticDirect = Boolean(await store.get('domesticDirect', true));
     const mtu = Number(await store.get('desktopMtu', 1400));
-    const ipv6 = Boolean(await store.get('ipv6', false));
+    const ipv6 = (await store.get('ipv6', false)) === true;
     if (!Number.isInteger(mixedPort) || mixedPort < 1024 || mixedPort > 65535 ||
       !Number.isInteger(mtu) || mtu < 1280 || mtu > 1500 ||
       (mode !== '' && mode !== 'rule' && mode !== 'global' && mode !== 'direct')) throw new Error('DESKTOP_SETTINGS_INVALID_BASELINE');

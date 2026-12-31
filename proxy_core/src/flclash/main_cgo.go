@@ -11,6 +11,7 @@ import (
 	"clashh/core/tunprobe"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	napi "github.com/likuai2010/ohos-napi"
@@ -459,6 +460,12 @@ func updateDns(env js.Env, this js.Value, args []js.Value) any {
 // ---------------------------------------------------------------------------
 
 func init() {
+	// Profiles are parsed before HarmonyOS creates the dual-stack VPN.
+	// Preserve fake-ip-range6 on IPv4 uplinks too. parseIPV6 still checks
+	// the profile's top-level IPv6 switch before consulting the system.
+	if err := os.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true"); err != nil {
+		mlog.Warnln("IPv6 TUN initialization: %v", err)
+	}
 	dialer.DefaultSocketHook = protectOutboundSocket
 	entry.Export("installSocketProtection", js.AsCallback(installSocketProtection))
 	entry.Export("pauseSocketProtection", js.AsCallback(pauseSocketProtection))

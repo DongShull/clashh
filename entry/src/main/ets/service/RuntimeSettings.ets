@@ -42,7 +42,7 @@ export async function loadRuntimeSettings(context: common.Context): Promise<Runt
       dns: String(dnsValue).trim(),
       mode: normalizeMode(String(modeValue)),
       domesticDirect: Boolean(domesticValue),
-      ipv6: Boolean(ipv6Value)
+      ipv6: ipv6Value === true
     };
   } catch (error) {
     console.warn('[RuntimeSettings] 读取设置失败: ' + (error as Error).message);

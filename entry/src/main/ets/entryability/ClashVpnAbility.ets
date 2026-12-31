@@ -1239,12 +1239,14 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     }) !== true) {
       throw new Error(I18n.t('vpn_protect_enable_failed'));
     }
-    // 同步原生 TUN 的 IPv6 开关（true/false 均显式写入，避免重连后残留上次状态）。
-    if (typeof setNativeState === 'function') {
-      setNativeState(JSON.stringify({ ipv6: this.optionState.ipv6 === true }));
-    }
     let tunFd: number = -1;
     try {
+      // Set both values explicitly on reconnect. Never start a dual-stack VPN with an IPv4-only native bridge.
+      if (typeof setNativeState === 'function') {
+        setNativeState(JSON.stringify({ ipv6: this.optionState.ipv6 === true }));
+      } else if (this.optionState.ipv6 === true) {
+        throw new Error(I18n.t('settings_ipv6_unavailable'));
+      }
       tunFd = await this.getTunFd();
     } catch (error) {
       pauseSocketProtection(false);
@@ -1555,9 +1557,6 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     }
     // 统一按用户开关收口内核 ipv6、dns.ipv6、fake-ip-range6 与 tun.inet6-address。
     applyIpv6Config(rawConfig, ipv6Enabled);
-    if (!previewOnly && typeof setNativeState === 'function') {
-      setNativeState(JSON.stringify({ ipv6: ipv6Enabled }));
-    }
 
     // 国内直连规则只在规则模式生效，开启后优先于宽泛国内分类规则。
     if (appliedMode === 'rule' && options.domesticDirect !== false) {

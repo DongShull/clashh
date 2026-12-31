@@ -321,3 +321,41 @@ func TestRuntimeConfigPreservesMixedPortClientAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestDualStackFakeAAAAAndDisable(t *testing.T) {
+	t.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true")
+	t.Cleanup(executor.Shutdown)
+	raw, err := decodeRuntimeRawConfig([]byte(`{"dns":{"enable":true,"enhanced-mode":"fake-ip","fake-ip-range":"198.18.0.1/16","fake-ip-range6":"fc00::/18","default-nameserver":["127.0.0.1"],"nameserver":["127.0.0.1"]},"rules":["MATCH,REJECT"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := sing_tun.ListenerHandler{DnsAddrPorts: []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:53")}}
+	if !handler.ShouldHijackDns(netip.MustParseAddrPort("[fdfe:dcba:9876::2]:53")) {
+		t.Fatal("IPv6 DNS escaped wildcard interception")
+	}
+	for _, enabled := range []bool{true, false} {
+		raw.IPv6, raw.DNS.IPv6 = enabled, enabled
+		cfg, err := config.ParseRawConfig(&raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executor.ApplyConfig(cfg, true)
+		reply, err := resolver.ServeMsg(context.Background(), new(D.Msg).SetQuestion("dual.invalid.", D.TypeAAAA))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !enabled {
+			if len(reply.Answer) != 0 {
+				t.Fatalf("stale AAAA after disabling IPv6: %v", reply.Answer)
+			}
+			continue
+		}
+		if len(reply.Answer) != 1 {
+			t.Fatalf("missing fake AAAA: %v", reply)
+		}
+		aaaa, ok := reply.Answer[0].(*D.AAAA)
+		if !ok || !netip.MustParsePrefix("fc00::/18").Contains(netip.MustParseAddr(aaaa.AAAA.String())) {
+			t.Fatalf("unexpected fake AAAA: %v", reply.Answer)
+		}
+	}
+}

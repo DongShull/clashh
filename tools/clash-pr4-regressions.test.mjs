@@ -50,6 +50,7 @@ test('offline testDelay does not clear socket protection while startCore is awai
     stripTypeScriptTypes(`
       class FakeSuper { async stopVpn() {} }
       class Impl extends FakeSuper {
+        optionState = {};
         running = false;
         startInProgress = false;
         lifecycleEpoch = 0;
@@ -162,6 +163,7 @@ test('failed startCore resets startInProgress immediately during teardown so off
     stripTypeScriptTypes(`
       class FakeSuper { async stopVpn() {} }
       class Impl extends FakeSuper {
+        optionState = {};
         running = false;
         startInProgress = false;
         lifecycleEpoch = 0;

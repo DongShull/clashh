@@ -1569,6 +1569,22 @@
       "value": "DNS 设置"
     },
     {
+      "name": "settings_item_ipv6",
+      "value": "IPv6 双栈（实验性）"
+    },
+    {
+      "name": "settings_ipv6_on",
+      "value": "开启"
+    },
+    {
+      "name": "settings_ipv6_reconnect_required",
+      "value": "请先断开 VPN，修改 IPv6 后重新连接。"
+    },
+    {
+      "name": "settings_ipv6_unavailable",
+      "value": "内核不支持 IPv6 双栈。"
+    },
+    {
       "name": "settings_item_domestic",
       "value": "国内直连规则"
     },
