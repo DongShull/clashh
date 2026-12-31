@@ -1,5 +1,6 @@
 import { DESKTOP_DEVICE } from '../common/DesktopDevice';
-// ResourcesPage：展示内核实际存在的 Geo 数据文件，不伪造更新时间。
+import { GEO_RESOURCES, formatGeoBytes } from '../service/GeoDataFormat';
+import { updateGeo } from '../service/GeoUpdate';
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { fileIo } from '@kit.CoreFileKit';
@@ -10,11 +11,54 @@ import { I18n } from 'proxy_core';
 export struct ResourcesPage {
   @Prop pageOpacity: number = 1;
   private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
+  build() {
+    NavDestination() {
+      Scroll() {
+        GeoResourcesPanel()
+      }.constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 840 })
+    }
+    .title($r('app.string.resources_title'), this.destinationTitle)
+    .opacity(this.pageOpacity)
+    .hideBackButton(false)
+    .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
+  }
+}
+
+@Component
+export struct GeoResourcesPanel {
+  @State busy: boolean = false;
+  @State message: string = '';
+
   @State geoIp: string = '';
   @State geoSite: string = '';
   @State mmdb: string = '';
   @State asn: string = '';
   @State checkedAt: string = '';
+
+  private async update(index: number): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const spec = GEO_RESOURCES[index];
+    const prefix = spec.displayName + ' · ';
+    this.message = prefix + I18n.t('geo_connecting');
+    try {
+      const dir = (this.getUIContext().getHostContext() as common.UIAbilityContext).filesDir;
+      const result = await updateGeo(dir, spec, (bytes: number) => {
+        this.message = prefix + (bytes < 0 ? I18n.t('geo_verifying') : formatGeoBytes(bytes));
+      });
+      this.message = prefix + result;
+      await this.refreshStatus();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  @Builder
+  updateButton(index: number) {
+    Button($r('app.string.geo_update'), { type: ButtonType.Normal })
+      .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).enabled(!this.busy)
+      .onClick(() => { void this.update(index); })
+  }
 
   aboutToAppear(): void {
     this.refreshStatus();
@@ -38,78 +82,60 @@ export struct ResourcesPage {
       if (!(await fileIo.access(path))) return I18n.t('resources_not_installed');
       const stat = await fileIo.stat(path);
       const date = new Date(stat.mtime * 1000);
-      return `${this.formatSize(stat.size)} · ${date.toLocaleDateString()}`;
+      return `${formatGeoBytes(stat.size)} · ${date.toLocaleDateString()}`;
     } catch (error) {
       return I18n.t('resources_read_failed');
     }
   }
 
-  formatSize(bytes: number): string {
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  }
-
   build() {
-    NavDestination() {
-      List({ space: 8 }) {
-          ListItem() {
-            Row() {
-              Text(this.checkedAt.length > 0 ? $r('app.string.resources_last_checked', this.checkedAt) : $r('app.string.resources_check_title'))
-                .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-              Button($r('app.string.resources_recheck'), { type: ButtonType.Normal })
-                .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).onClick(() => { this.refreshStatus(); })
-            }.width('100%')
-          }
-          ListItem() {
-            Row({ space: 12 }) {
-              SymbolGlyph($r('sys.symbol.network_acceleration')).fontSize(24).fontColor([$r('app.color.brand')])
-              Column({ space: 2 }) {
-                Text('GeoIP').fontSize(15).fontWeight(FontWeight.Medium)
-                Text($r('app.string.resources_geoip_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
-                Text(this.geoIp).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-              Text($r('app.string.resources_managed')).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-            }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
-          }
-          ListItem() {
-            Row({ space: 12 }) {
-              SymbolGlyph($r('sys.symbol.doc_text_badge_magnifyingglass')).fontSize(24).fontColor([$r('app.color.brand')])
-              Column({ space: 2 }) {
-                Text('GeoSite').fontSize(15).fontWeight(FontWeight.Medium)
-                Text($r('app.string.resources_geosite_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
-                Text(this.geoSite).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-              Text($r('app.string.resources_managed')).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-            }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
-          }
-          ListItem() {
-            Row({ space: 12 }) {
-              SymbolGlyph($r('sys.symbol.archivebox_fill')).fontSize(24).fontColor([$r('app.color.brand')])
-              Column({ space: 2 }) {
-                Text('MMDB').fontSize(15).fontWeight(FontWeight.Medium)
-                Text($r('app.string.resources_mmdb_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
-                Text(this.mmdb).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-              Text($r('app.string.resources_managed')).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-            }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
-          }
-          ListItem() {
-            Row({ space: 12 }) {
-              SymbolGlyph($r('sys.symbol.globe_and_keyboard')).fontSize(24).fontColor([$r('app.color.brand')])
-              Column({ space: 2 }) {
-                Text('ASN').fontSize(15).fontWeight(FontWeight.Medium)
-                Text($r('app.string.resources_asn_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
-                Text(this.asn).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-              Text($r('app.string.resources_managed')).fontSize(11).fontColor($r('sys.color.font_tertiary'))
-            }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
-          }
-      }.padding({ left: 12, right: 12, top: 12, bottom: 24 }).width('100%')
-        .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 840 }).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
-    }
-    .title($r('app.string.resources_title'), this.destinationTitle)
-    .opacity(this.pageOpacity)
-    .hideBackButton(false)
-    .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
+    Column({ space: 8 }) {
+      Text($r('app.string.geo_hint')).fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+      if (this.message) {
+        Text(this.message).fontSize(14).fontColor($r('sys.color.font_primary')).width('100%')
+      }
+      Row() {
+        Text(this.checkedAt.length > 0 ? $r('app.string.resources_last_checked', this.checkedAt) : $r('app.string.resources_check_title'))
+          .fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+        Button($r('app.string.resources_recheck'), { type: ButtonType.Normal })
+          .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).onClick(() => { this.refreshStatus(); })
+      }.width('100%')
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.network_acceleration')).fontSize(24).fontColor([$r('app.color.brand')])
+        Column({ space: 2 }) {
+          Text('GeoIP').fontSize(15).fontWeight(FontWeight.Medium)
+          Text($r('app.string.resources_geoip_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+          Text(this.geoIp).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        this.updateButton(0)
+      }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.doc_text_badge_magnifyingglass')).fontSize(24).fontColor([$r('app.color.brand')])
+        Column({ space: 2 }) {
+          Text('GeoSite').fontSize(15).fontWeight(FontWeight.Medium)
+          Text($r('app.string.resources_geosite_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+          Text(this.geoSite).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        this.updateButton(1)
+      }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.archivebox_fill')).fontSize(24).fontColor([$r('app.color.brand')])
+        Column({ space: 2 }) {
+          Text('MMDB').fontSize(15).fontWeight(FontWeight.Medium)
+          Text($r('app.string.resources_mmdb_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+          Text(this.mmdb).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        this.updateButton(2)
+      }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.globe_and_keyboard')).fontSize(24).fontColor([$r('app.color.brand')])
+        Column({ space: 2 }) {
+          Text('ASN').fontSize(15).fontWeight(FontWeight.Medium)
+          Text($r('app.string.resources_asn_desc')).fontSize(12).fontColor($r('sys.color.font_tertiary'))
+          Text(this.asn).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        this.updateButton(3)
+      }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
+    }.padding({ left: 12, right: 12, top: 12, bottom: 24 }).width('100%')
   }
 }

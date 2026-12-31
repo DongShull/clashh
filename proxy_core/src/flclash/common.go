@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/metacubex/mihomo/component/geodata"
+	"github.com/metacubex/mihomo/component/mmdb"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -96,6 +98,28 @@ func runtimeSafeConfig(cfg *config.Config) *config.Config {
 	return &effective
 }
 
+// Protected by applyLock. Online updates replace the inode. Rebuild matchers
+// on the next config load without interrupting the active tunnel on download.
+var geoFiles = make(map[string]os.FileInfo)
+
+func refreshGeoCaches() {
+	for name, reset := range map[string]func(){
+		"GeoIP.dat":    geodata.ClearGeoIPCache,
+		"GeoSite.dat":  geodata.ClearGeoSiteCache,
+		"geoip.metadb": mmdb.ReloadIP,
+		"ASN.mmdb":     mmdb.ReloadASN,
+	} {
+		info, err := os.Stat(filepath.Join(homeDir, name))
+		if err != nil {
+			continue
+		}
+		if old := geoFiles[name]; old != nil && !os.SameFile(old, info) {
+			reset()
+		}
+		geoFiles[name] = info
+	}
+}
+
 // DNS/selection callers serialize via applyLock so a reload cannot clobber
 // the proxy choice or accidentally replay another profile's app-composed config.
 func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, customDNS string, profileID string) error {
@@ -108,6 +132,7 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 		return err
 	}
 
+	refreshGeoCaches()
 	cfg, err := config.ParseRawConfigWithOptions(runtimeProfileWithDNS(*rawConfig, customDNS), config.ParseOptions{
 		ProviderNamespace: profileID,
 	})

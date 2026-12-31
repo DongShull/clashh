@@ -36,7 +36,7 @@ PINNED_INPUTS = {
     "kernel/patches/0002-provider-cache-isolation.patch": "c3bbb7ba1338c3343d28cbd3ccf2c696e2b41aac8f755f1016dc4851240f6fbb",
     "kernel/upstream.sh": "e475abd2db2aacb53e6738493d9427cb1125bb3af788e7e5f5d29b2f1a2a47de",
     "proxy_core/src/flclash/build.sh": "22b5098525f6e01b22fe8163ecc5ffe24983d88c523136eb8276fadcd5508cd6",
-    "proxy_core/src/flclash/common.go": "77e69846046c91649fa9d0ef0ba632f796d624eabc491cc338fea27c54827534",
+    "proxy_core/src/flclash/common.go": "3513183fa4484dc6437a8c2b4e2e77cd8d20d6ca09e877a1818b03563ea9f4da",
     "proxy_core/src/flclash/constant.go": "5c0e47fa8f853b0e00e6eb4c962a2e8b788df181cd91d42d4223befa70d70581",
     "proxy_core/src/flclash/config_staging.go": "6c2fb32fb16c6497340e92db04b99962e1e9fe038f2c67a83e3be29f50ab8f41",
     "proxy_core/src/flclash/config_update.go": "2407f142cfa49d68438baf4f7d1525bd2a33ccdbe7858fddf632b16acf80a9b2",
@@ -73,7 +73,7 @@ PINNED_INPUTS = {
     "proxy_core/src/flclash/tunprobe/dns.go": "ca687fcaa2217047712dafcd7e166f28437ea897e0bf4b9b3d2ed33fb385fd54",
     "proxy_core/src/flclash/validation.go": "1dda4e86a3b876f9b346c7a3f65133ae636f5535fd778258167b04ed43ae1786",
 }
-PINNED_BINARY_SHA256 = "08a88363f67fc38384915badc742824d6e7295f8dd4bdb39b82efd84b326ac48"
+PINNED_BINARY_SHA256 = "1b527c105194c9f8d3e7d54164ac2e6394faa0de6c33942beae2777d7504c769"
 
 INPUT_ROOTS = ("proxy_core/src/flclash", "kernel")
 # Explicit build-input rule: Go/embedded CGO sources and build recipes/manifests.

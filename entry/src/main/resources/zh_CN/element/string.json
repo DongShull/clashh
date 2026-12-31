@@ -1373,8 +1373,44 @@
       "value": "上次检测 %s"
     },
     {
-      "name": "resources_managed",
-      "value": "由内核管理"
+      "name": "geo_update",
+      "value": "更新"
+    },
+    {
+      "name": "geo_hint",
+      "value": "从 GitHub 更新单个数据库。日期为本地文件修改日期，重新连接后生效。"
+    },
+    {
+      "name": "geo_busy",
+      "value": "已有更新正在进行，请稍后重试"
+    },
+    {
+      "name": "geo_offline",
+      "value": "网络已断开，请联网后重试"
+    },
+    {
+      "name": "geo_done",
+      "value": "更新成功，重新连接后生效"
+    },
+    {
+      "name": "geo_invalid",
+      "value": "文件大小或 SHA-256 校验失败，请稍后重试"
+    },
+    {
+      "name": "geo_network",
+      "value": "下载失败，请检查网络和 GitHub 访问"
+    },
+    {
+      "name": "geo_storage",
+      "value": "无法写入数据库，请检查可用空间"
+    },
+    {
+      "name": "geo_connecting",
+      "value": "正在获取校验信息…"
+    },
+    {
+      "name": "geo_verifying",
+      "value": "正在校验 SHA-256…"
     },
     {
       "name": "resources_mmdb_desc",
@@ -1806,7 +1842,7 @@
     },
     {
       "name": "tools_resources_desc",
-      "value": "Geo 数据文件状态"
+      "value": "查看和更新 Geo 数据库"
     },
     {
       "name": "tools_settings_desc",

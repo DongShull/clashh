@@ -1,4 +1,5 @@
 import { bindExtensionTextLanguage } from '../desktop/DesktopTextLanguage';
+import { GEO_RESOURCES } from '../service/GeoDataFormat';
 import { waitForNetworkEvidence } from '../service/VpnPresence';
 // ClashVpnAbility：系统 VPN 扩展与 mihomo 内核的宿主进程。
 
@@ -210,10 +211,6 @@ interface GeoXUrls {
   asn: string;
   geoip: string;
   geosite: string;
-}
-
-interface GeoResource {
-  fileName: string;
 }
 
 interface ListenerStartStatus {
@@ -512,31 +509,25 @@ export class ClashVpnServiceImpl extends ClashVpnService {
 
   /**
    * 将随 HAP 打包的 Geo 数据复制到 mihomo homeDir。
-   * 按文件大小判断版本，既支持首次离线启动，也避免每次启动重复复制约 42 MB 数据。
+   * 仅补齐缺失或空文件，保留用户在线更新的版本。
    */
   private async ensureGeoResources(): Promise<void> {
-    const resources: GeoResource[] = [
-      { fileName: 'geoip.metadb' },
-      { fileName: 'GeoIP.dat' },
-      { fileName: 'GeoSite.dat' },
-      { fileName: 'ASN.mmdb' }
-    ];
-    for (const resource of resources) {
+    for (const resource of GEO_RESOURCES) {
       const sourcePath = `${this.context.resourceDir}/${resource.fileName}`;
       const targetPath = `${this.context.filesDir}/${resource.fileName}`;
       const tempPath = `${targetPath}.tmp`;
       try {
-        const sourceStat = await fileIo.stat(sourcePath);
-        let needsCopy = true;
-        try {
-          const targetStat = await fileIo.stat(targetPath);
-          needsCopy = targetStat.size !== sourceStat.size;
-        } catch (error) {
-          needsCopy = true;
-        }
-        if (needsCopy) {
-          await fileIo.copyFile(sourcePath, tempPath);
+        if (await fileIo.access(targetPath) && (await fileIo.stat(targetPath)).size > 0) continue;
+        await fileIo.copyFile(sourcePath, tempPath);
+        // 首次启动复制期间，资源页可能已提交了在线版本。
+        if (await fileIo.access(targetPath)) {
+          if ((await fileIo.stat(targetPath)).size > 0) {
+            await fileIo.unlink(tempPath);
+            continue;
+          }
           await fileIo.rename(tempPath, targetPath);
+        } else {
+          await fileIo.moveFile(tempPath, targetPath, 1);
         }
       } catch (error) {
         try { await fileIo.unlink(tempPath); } catch (_) {}

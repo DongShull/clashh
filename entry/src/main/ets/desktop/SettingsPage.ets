@@ -1,3 +1,4 @@
+import { GeoResourcesPanel } from '../pages/ResourcesPage';
 import { APP_LICENSE_ID, BUNDLED_CORE_LABEL } from '../common/ProjectIdentity';
 import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { DesktopHelpTip } from './DesktopHelpTip';
@@ -1496,6 +1497,9 @@ export struct SettingsPage {
   @Builder
   private dataPane() {
     Column({ space: 16 }) {
+      Text($r('app.string.resources_title')).fontSize(this.fs(16)).fontColor(this.p().text)
+      GeoResourcesPanel()
+      this.cardDivider()
       this.sectionIntro(
         L(this.lang, '占用由本应用真实目录遍历得出；配置数量来自本机配置仓库。清理只作用于明确声明的范围，不把未知占用显示为零。', 'Usage comes from real directory walks of this app; profile count comes from the local profile store. Cleanup is scoped explicitly and unknown usage is never shown as zero.')
       )

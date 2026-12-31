@@ -1397,8 +1397,44 @@
       "value": "Last checked %s"
     },
     {
-      "name": "resources_managed",
-      "value": "Managed by core"
+      "name": "geo_update",
+      "value": "Update"
+    },
+    {
+      "name": "geo_hint",
+      "value": "Update individual databases from GitHub. Dates show local file modification times. Reconnect to apply changes."
+    },
+    {
+      "name": "geo_busy",
+      "value": "An update is in progress. Try again later."
+    },
+    {
+      "name": "geo_offline",
+      "value": "Offline. Connect to the internet and try again."
+    },
+    {
+      "name": "geo_done",
+      "value": "Updated. Reconnect to apply changes."
+    },
+    {
+      "name": "geo_invalid",
+      "value": "Size or SHA-256 verification failed. Try again later."
+    },
+    {
+      "name": "geo_network",
+      "value": "Download failed. Check your connection and GitHub access."
+    },
+    {
+      "name": "geo_storage",
+      "value": "Could not save the database. Check available storage."
+    },
+    {
+      "name": "geo_connecting",
+      "value": "Fetching checksum…"
+    },
+    {
+      "name": "geo_verifying",
+      "value": "Verifying SHA-256…"
     },
     {
       "name": "resources_mmdb_desc",
@@ -1830,7 +1866,7 @@
     },
     {
       "name": "tools_resources_desc",
-      "value": "Geo data file status"
+      "value": "View and update Geo databases"
     },
     {
       "name": "tools_settings_desc",
