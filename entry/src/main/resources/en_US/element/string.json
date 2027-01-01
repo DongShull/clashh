@@ -2721,20 +2721,12 @@
       "value": "New local YAML"
     },
     {
-      "name": "config_editor_yaml_copy_title",
-      "value": "Save as local profile"
-    },
-    {
       "name": "config_editor_yaml_copy_action",
       "value": "Copy as local profile"
     },
     {
       "name": "config_editor_yaml_copy_suffix",
       "value": " local copy"
-    },
-    {
-      "name": "config_editor_yaml_edit_subtitle",
-      "value": "Validate before saving; supports large-file paging and local drafts"
     },
     {
       "name": "config_editor_yaml_view_subtitle",
@@ -2749,28 +2741,12 @@
       "value": "Inheriting source rules"
     },
     {
-      "name": "config_editor_rules_count",
-      "value": "%d override rules saved"
-    },
-    {
       "name": "config_editor_params_title",
       "value": "Parameter overrides"
     },
     {
-      "name": "config_editor_params_inherit_all",
-      "value": "Inheriting all source values"
-    },
-    {
-      "name": "config_editor_params_summary",
-      "value": "Log %s · Unified delay %s"
-    },
-    {
       "name": "config_editor_preview_title",
       "value": "Effective preview & diff"
-    },
-    {
-      "name": "config_editor_preview_subtitle",
-      "value": "Inspect prepared request, diff from source and last applied snapshot"
     },
     {
       "name": "config_editor_yaml_warning",
@@ -2785,28 +2761,12 @@
       "value": "Validate"
     },
     {
-      "name": "config_editor_validated",
-      "value": "Validated"
-    },
-    {
-      "name": "config_editor_validating",
-      "value": "Validating…"
-    },
-    {
       "name": "config_editor_validate_ok",
       "value": "Passed structure and core validation; nothing saved or applied yet."
     },
     {
-      "name": "config_editor_validate_failed",
-      "value": "Validation failed; original profile unchanged: %s"
-    },
-    {
       "name": "config_editor_preview_diff",
       "value": "Preview diff"
-    },
-    {
-      "name": "config_editor_hide_diff",
-      "value": "Hide diff"
     },
     {
       "name": "config_editor_diff_title",
@@ -2837,10 +2797,6 @@
       "value": "Delete this saved local draft and discard unsaved changes? The source profile is unchanged."
     },
     {
-      "name": "config_editor_discard_done",
-      "value": "Draft discarded and source reread."
-    },
-    {
       "name": "config_editor_unsaved_confirm",
       "value": "You have unsaved edits. Leave without saving?"
     },
@@ -2855,22 +2811,6 @@
     {
       "name": "config_editor_create_ok",
       "value": "Saved as a separate local profile; existing profiles unchanged."
-    },
-    {
-      "name": "config_editor_save_local",
-      "value": "Save local profile"
-    },
-    {
-      "name": "config_editor_save_changes",
-      "value": "Save changes"
-    },
-    {
-      "name": "config_editor_large_file_banner",
-      "value": "Large-file paged mode (%d lines, page %d / %d, L%d–L%d)"
-    },
-    {
-      "name": "config_editor_large_file_hint",
-      "value": "Edits up to 200 lines per page for smooth input; switching pages, validating or saving splices and validates the full YAML."
     },
     {
       "name": "config_editor_search_placeholder",
@@ -2891,10 +2831,6 @@
     {
       "name": "config_editor_page_next",
       "value": "Next"
-    },
-    {
-      "name": "config_editor_summary_bar",
-      "value": "%d proxies · %d groups · %d rules · %d top-level keys"
     },
     {
       "name": "config_editor_reveal_sensitive",
@@ -2933,20 +2869,12 @@
       "value": "Match value (e.g. example.com, 192.168.0.0/16, 443)"
     },
     {
-      "name": "config_editor_rule_match_no_value",
-      "value": "MATCH takes no match value"
-    },
-    {
       "name": "config_editor_rule_add",
       "value": "Add rule"
     },
     {
       "name": "config_editor_rule_update",
       "value": "Update rule"
-    },
-    {
-      "name": "config_editor_rule_cancel_edit",
-      "value": "Cancel"
     },
     {
       "name": "config_editor_rule_filter_placeholder",
@@ -2987,14 +2915,6 @@
     {
       "name": "config_editor_rule_inherit_ok",
       "value": "Restored source profile rules."
-    },
-    {
-      "name": "config_editor_rule_diff_stats",
-      "value": "%d before → %d after (+%d / -%d)"
-    },
-    {
-      "name": "config_editor_rule_diff_reordered",
-      "value": "%d rules total; priority order changed only"
     },
     {
       "name": "config_editor_params_hint",
@@ -3049,20 +2969,8 @@
       "value": "Prepared uses the real loader builder (overrides + safety policy). Applied shows the latest successful downlink snapshot. Redacted by default."
     },
     {
-      "name": "config_editor_preview_fallback_note",
-      "value": "Profile exceeds RPC single-frame preview limit; showing local redacted effective preview instead."
-    },
-    {
       "name": "config_editor_preview_no_applied",
       "value": "No successful downlink snapshot recorded for this profile on this core host."
-    },
-    {
-      "name": "config_editor_preview_truncated",
-      "value": "Up to 200,000 characters shown"
-    },
-    {
-      "name": "config_editor_preview_failed",
-      "value": "Preview unavailable; no profile was changed: %s"
     },
     {
       "name": "config_editor_err_conflict",
@@ -3131,6 +3039,26 @@
     {
       "name": "config_editor_err_requires_offline",
       "value": "Disconnect VPN before saving local source YAML; rule and parameter overrides support live controlled reload."
+    },
+    {
+      "name": "config_editor_failed",
+      "value": "Operation failed. Check the profile and core status, then retry."
+    },
+    {
+      "name": "config_editor_replace_draft",
+      "value": "Saving a copy draft will overwrite the existing new profile draft. Continue?"
+    },
+    {
+      "name": "config_editor_preview_fallback_note",
+      "value": "Large profile. Local preview includes overrides and safety filters but omits some runtime options."
+    },
+    {
+      "name": "config_editor_rule_pending",
+      "value": "Add, update or cancel the rule being edited first."
+    },
+    {
+      "name": "config_editor_rules_count",
+      "value": "Override active · %d rules"
     }
   ]
 }

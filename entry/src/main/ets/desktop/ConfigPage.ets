@@ -1,3 +1,5 @@
+import { ruleTargets } from '../utils/ProfileEditHelper';
+import { ProfileParameterFields } from '../components/ProfileParameterFields';
 import { externalImportInbox } from '../service/ExternalImport';
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
@@ -531,14 +533,7 @@ export struct ConfigPage {
       const saved = await this.draftStore().read('rules-' + profile.uid);
       this.ruleDraftText = saved !== undefined ? saved.body : rules.join('\n');
       this.ruleDraftUid = profile.uid; this.ruleSavedText = this.ruleDraftText;
-      const targets: string[] = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'];
-      for (const section of ['proxies', 'proxy-groups']) {
-        const entries = raw[section];
-        if (Array.isArray(entries)) for (const entry of entries as Record<string, Object | undefined>[]) {
-          const name = entry['name']; if (typeof name === 'string' && targets.indexOf(name) < 0) targets.push(name);
-        }
-      }
-      this.ruleTargets = targets; this.ruleFilter = ''; this.resetRuleForm();
+      this.ruleTargets = ruleTargets(raw); this.ruleFilter = ''; this.resetRuleForm();
       if (saved !== undefined) this.notify('info', L(this.lang, '已恢复本机保存的规则草稿，尚未应用。', 'Saved local rule draft restored; not applied.'));
     } catch (error) { this.notify('error', L(this.lang, '规则读取失败。', 'Could not read rules.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
@@ -682,7 +677,8 @@ export struct ConfigPage {
     this.beginBusy('draft-check', '');
     this.draftChecked = false;
     try {
-      await this.repo().checkDesktopContent(this.draftYaml);
+      const original = this.findProfile(this.draftSourceUid);
+      await this.repo().checkDesktopContent(this.draftYaml, original?.desktopRuleOverride, original?.desktopConfigOverride);
       this.draftChecked = true;
       this.notify('success', L(this.lang, '草稿通过结构及内核解析检查，尚未写入或应用。', 'Draft passed structure and core parsing; nothing was saved or applied.'));
     } catch (error) {
@@ -1721,18 +1717,8 @@ export struct ConfigPage {
       }.width('100%')
       Text(L(this.lang, '只开放已核实的日志级别、统一延迟；其余字段沿用来源与全局安全设置。订阅更新保留这些选择。', 'Only verified log level and unified delay are exposed. Other fields inherit source and global safety settings. Subscription updates retain these choices.')).fontSize(this.fs(11)).fontColor(this.p().secondary)
       if (this.parameterUid === this.selectedUid) {
-        Row({ space: 8 }) {
-          Text(L(this.lang, '日志级别', 'Log level')).fontSize(this.fs(12)).fontColor(this.p().text).layoutWeight(1)
-          Select([{ value: L(this.lang, '沿用原配置', 'Inherit source') }, { value: 'silent' }, { value: 'error' }, { value: 'warning' }, { value: 'info' }, { value: 'debug' }])
-            .value(this.parameterLog.length > 0 ? this.parameterLog : L(this.lang, '沿用原配置', 'Inherit source')).font({ size: this.fs(12) }).backgroundColor(this.p().input).fontColor(this.p().text).menuBackgroundColor(this.p().surface).optionBgColor(this.p().surface).optionFontColor(this.p().text).enabled(this.canOperate())
-            .onSelect((index: number) => { this.parameterLog = ['', 'silent', 'error', 'warning', 'info', 'debug'][index]; })
-        }.width('100%')
-        Row({ space: 8 }) {
-          Text(L(this.lang, '统一延迟', 'Unified delay')).fontSize(this.fs(12)).fontColor(this.p().text).layoutWeight(1)
-          Select([{ value: L(this.lang, '沿用原配置', 'Inherit source') }, { value: L(this.lang, '开启', 'On') }, { value: L(this.lang, '关闭', 'Off') }])
-            .value(this.parameterDelay === 'on' ? L(this.lang, '开启', 'On') : this.parameterDelay === 'off' ? L(this.lang, '关闭', 'Off') : L(this.lang, '沿用原配置', 'Inherit source')).font({ size: this.fs(12) }).backgroundColor(this.p().input).fontColor(this.p().text).menuBackgroundColor(this.p().surface).optionBgColor(this.p().surface).optionFontColor(this.p().text).enabled(this.canOperate())
-            .onSelect((index: number) => { this.parameterDelay = ['', 'on', 'off'][index]; })
-        }.width('100%')
+        ProfileParameterFields({ parameterLog: $parameterLog, parameterDelay: $parameterDelay,
+          lang: this.lang, colors: this.p(), size: this.fs(12), editable: this.canOperate() })
         Row({ space: 8 }) {
           Button(L(this.lang, '校验并应用', 'Validate and apply')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { void this.applyParameterDraft(); })
           Button(L(this.lang, '取消', 'Cancel')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { this.cancelParameterDraft(); })

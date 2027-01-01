@@ -102,7 +102,7 @@ function isUtf8LowSurrogate(code: number): boolean {
 }
 
 /** 与 ConfigStaging/TextEncoder 一致的 UTF-8 编码；孤立代理项按 U+FFFD 三字节处理。 */
-function encodeProfileUtf8(text: string): Uint8Array {
+function profileUtf8Length(text: string): number {
   let length = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -119,7 +119,11 @@ function encodeProfileUtf8(text: string): Uint8Array {
       length += 3;
     }
   }
-  const bytes: Uint8Array = new Uint8Array(length);
+  return length;
+}
+
+function encodeProfileUtf8(text: string): Uint8Array {
+  const bytes: Uint8Array = new Uint8Array(profileUtf8Length(text));
   let offset = 0;
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i);
@@ -371,7 +375,7 @@ export class ProfileRepository {
   /** 仅修改本地源文件。离线检查在共享变更租约内执行，禁止与连接、恢复或更新交错。
    * expectedContent 是编辑开始时的正文；过期草稿不能覆盖外部修改。 */
   async updateDesktopLocal(uid: string, name: string, content: string, expectedContent: string,
-    assertOffline: () => Promise<void>): Promise<Profile> {
+    assertOffline: () => Promise<void>, expected?: Profile): Promise<Profile> {
     return profileQueue.run(async (): Promise<Profile> => {
       return this.withMutation(async (leaseToken: number): Promise<Profile> => {
         if (isProfileRestoreInProgress()) throw new Error('backup_requires_offline');
@@ -386,6 +390,7 @@ export class ProfileRepository {
         const lastGood = path + '.last-good';
         if (await this.exists(lastGood)) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
         const previous = await fileIo.readText(path);
+        this.assertEditorBaseline(profile, previous, expected, expectedContent);
         if (previous !== expectedContent) throw new Error('DESKTOP_DRAFT_CONFLICT');
         await this.validateConfigContent(content);
         const parsed = await parseConfigContentAsync(content);
@@ -483,7 +488,7 @@ export class ProfileRepository {
 
   /** 先结构/内核检查，再试应用当前配置，最后提交元数据；原始 YAML 始终不改。
    * 不当前运行的配置只落独立规则元数据，不切换当前配置。 */
-  async applyDesktopRules(uid: string, rules: string[] | undefined): Promise<void> {
+  async applyDesktopRules(uid: string, rules: string[] | undefined, expected?: Profile, expectedBody?: string): Promise<void> {
     return profileQueue.run(async (): Promise<void> => {
       return this.withMutation(async (leaseToken: number): Promise<void> => {
         if (isProfileRestoreInProgress() || !validDesktopRuleOverride(rules)) throw new Error('DESKTOP_RULE_OVERRIDE_INVALID');
@@ -492,6 +497,7 @@ export class ProfileRepository {
         if (!profile || await this.exists(this.profilePath(uid) + '.last-good')) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
         const old = profile.desktopRuleOverride;
         const raw = await fileIo.readText(this.profilePath(uid));
+        this.assertEditorBaseline(profile, raw, expected, expectedBody);
         const parsed = await parseConfigContentAsync(raw);
         applyDesktopConfigOverride(parsed, profile.desktopConfigOverride);
         applyDesktopRuleOverride(parsed, rules);
@@ -526,7 +532,8 @@ export class ProfileRepository {
   }
 
   /** Safe independent per-profile override; subscription body remains untouched. */
-  async applyDesktopConfigOverrides(uid: string, override: Record<string, Object | undefined> | undefined): Promise<Profile> {
+  async applyDesktopConfigOverrides(uid: string, override: Record<string, Object | undefined> | undefined,
+    expected?: Profile, expectedBody?: string): Promise<Profile> {
     return profileQueue.run(async (): Promise<Profile> => {
       return this.withMutation(async (leaseToken: number): Promise<Profile> => {
         if (isProfileRestoreInProgress() || !validDesktopConfigOverride(override)) throw new Error('DESKTOP_CONFIG_OVERRIDE_INVALID');
@@ -534,7 +541,9 @@ export class ProfileRepository {
         const profile = store.profiles.find((item: Profile): boolean => item.uid === uid);
         if (!profile || await this.exists(this.profilePath(uid) + '.last-good')) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
         const old = profile.desktopConfigOverride;
-        const parsed = await parseConfigContentAsync(await fileIo.readText(this.profilePath(uid)));
+        const raw = await fileIo.readText(this.profilePath(uid));
+        this.assertEditorBaseline(profile, raw, expected, expectedBody);
+        const parsed = await parseConfigContentAsync(raw);
         applyDesktopConfigOverride(parsed, override);
         applyDesktopRuleOverride(parsed, profile.desktopRuleOverride);
         sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
@@ -569,6 +578,14 @@ export class ProfileRepository {
         }
       });
     });
+  }
+
+  private assertEditorBaseline(profile: Profile, raw: string, expected?: Profile, expectedBody?: string): void {
+    if (expected && (raw !== expectedBody || profile.name !== expected.name ||
+      JSON.stringify(profile.desktopRuleOverride) !== JSON.stringify(expected.desktopRuleOverride) ||
+      JSON.stringify(profile.desktopConfigOverride) !== JSON.stringify(expected.desktopConfigOverride))) {
+      throw new Error('DESKTOP_DRAFT_CONFLICT');
+    }
   }
 
   /** 直接回读主索引确认独立规则已落盘，不以写入调用的返回为准。 */
@@ -1608,7 +1625,7 @@ export class ProfileRepository {
     if (content.length === 0) {
       throw new Error(I18n.t('profile_content_empty'));
     }
-    if (content.length > MAX_CONFIG_SIZE) {
+    if (content.length > MAX_CONFIG_SIZE || (content.length * 3 > MAX_CONFIG_SIZE && profileUtf8Length(content) > MAX_CONFIG_SIZE)) {
       throw new Error(I18n.t('profile_repo_too_large'));
     }
     const startedAt = Date.now();

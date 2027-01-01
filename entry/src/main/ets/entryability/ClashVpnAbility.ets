@@ -1463,6 +1463,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
       let desktopConfig: Record<string, Object | undefined> | undefined;
       if (desktopRulesEnvelope.length > 0) {
         const envelope = JSON.parse(desktopRulesEnvelope) as ProfileSelectionEntry;
+        if (!envelope || envelope.uid !== profileId) throw new Error('DESKTOP_RULE_OVERRIDE_INVALID');
         desktopRules = envelope.desktopRuleOverride;
         desktopConfig = envelope.desktopConfigOverride;
       } else {

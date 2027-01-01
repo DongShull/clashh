@@ -14,7 +14,8 @@ export interface DesktopConfigDraft {
   savedAt: number;
 }
 const draftQueue = new ProfileOperationQueue();
-const MAX_DRAFT_BYTES: number = 12 * 1024 * 1024;
+// 原文和草稿各允许 10 MiB，另留 JSON 转义空间。
+const MAX_DRAFT_BYTES: number = 32 * 1024 * 1024;
 export const DESKTOP_DRAFT_DEFAULT_MIXED_PORT: number = 7890;
 
 /** 草稿校验只接受用户可实际保存的整数端口；其余值回退到与宿主相同的安全默认端口。 */

@@ -1,3 +1,4 @@
+import { ProfileEditorPage } from './ProfileEditorPage';
 import { externalImportInbox } from '../service/ExternalImport';
 import { PageFade } from '../common/PageTransition';
 import { DESKTOP_DEVICE, desktopActivate } from '../common/DesktopDevice';
@@ -86,6 +87,13 @@ export struct ConfigurationPage {
 
   @StorageProp('ClashH.externalImportEpoch') @Watch('onExternalImport') private importEpoch: number = 0;
   private externalConfirming: boolean = false;
+  private editorMode: string = '';
+  private openEditor(mode: string): void {
+    if (this.savingMetadata || this.loading || this.editorMode.length > 0) return;
+    this.editorMode = mode;
+    this.pathStack.pushPathByName('profile-editor', null);
+  }
+
   private profileDetailOpen: boolean = false;
   private dialogDepth: number = 0;
   private updatingUid: string = '';
@@ -97,7 +105,7 @@ export struct ConfigurationPage {
   }
   private canHandleExternalImport(): boolean {
     return this.pageAlive && this.active && this.appForeground && !this.loading && !this.scanning &&
-      !this.savingMetadata && !this.profileDetailOpen && this.editingUid.length === 0 &&
+      !this.savingMetadata && !this.profileDetailOpen && !this.editorMode && this.editingUid.length === 0 &&
       this.dialogDepth === 0 && !this.swipeBusy && this.cleaningUid.length === 0 &&
       this.recoveringUid.length === 0 && !this.automaticChanging && !this.pinChanging &&
       this.updatingUid.length === 0 && this.deletingUid.length === 0 && !this.activatingProfile;
@@ -109,6 +117,7 @@ export struct ConfigurationPage {
     this.editingDesc = '';
   }
   private onProfileDetailDisappear(): void {
+    if (this.editorMode) return;
     this.profileDetailOpen = false;
     if (!this.savingMetadata) this.clearEditingFields();
     this.onExternalImport();
@@ -862,6 +871,8 @@ export struct ConfigurationPage {
             }
             .padding({ top: 8, bottom: 4 })
             .width('100%').constraintSize({ maxWidth: DESKTOP_DEVICE ? 1120 : 720 })
+            Button($r('app.string.config_new_yaml')).height(44).buttonStyle(ButtonStyleMode.TEXTUAL)
+              .enabled(!this.loading).onClick(() => this.openEditor('new'))
             if (this.loading) {
               // 等待远程订阅下载时明确告知用户，不用按钮置灰代替进度反馈。
               Row({ space: 8 }) {
@@ -929,7 +940,16 @@ export struct ConfigurationPage {
 
   @Builder
   private ProfileDestination(name: string) {
-    if (name === 'profile-detail') {
+    if (name === 'profile-editor') {
+      ProfileEditorPage({
+        mode: this.editorMode, uid: this.editingUid,
+        leave: () => { this.pathStack.pop(); },
+        finished: (title: string) => {
+          if (title.length > 0) this.editingName = title;
+          void this.refresh();
+        }
+      }).onDisAppear(() => { this.editorMode = ''; this.onExternalImport(); })
+    } else if (name === 'profile-detail') {
       NavDestination() {
         Scroll() {
           Column({ space: 12 }) {
@@ -1006,6 +1026,18 @@ export struct ConfigurationPage {
             .backgroundColor($r('sys.color.comp_background_primary'))
             .borderRadius(14)
 
+            Column({ space: 6 }) {
+              Text($r('app.string.config_editor_section_title')).fontWeight(FontWeight.Medium)
+              Button(this.editingProfile()?.type === ProfileType.Local ?
+                $r('app.string.config_editor_yaml_edit') : $r('app.string.config_editor_yaml_view'))
+                .height(44).width('100%').onClick(() => this.openEditor('yaml'))
+              Button($r('app.string.config_editor_rules_title')).height(44).width('100%')
+                .buttonStyle(ButtonStyleMode.NORMAL).onClick(() => this.openEditor('rules'))
+              Button($r('app.string.config_editor_params_title')).height(44).width('100%')
+                .buttonStyle(ButtonStyleMode.NORMAL).onClick(() => this.openEditor('params'))
+              Button($r('app.string.config_editor_preview_title')).height(44).width('100%')
+                .buttonStyle(ButtonStyleMode.NORMAL).onClick(() => this.openEditor('preview'))
+            }.width('100%').padding(14).backgroundColor($r('sys.color.comp_background_primary')).borderRadius(14)
             Column() {
               this.DetailRow($r('app.string.config_detail_type'), this.editingProfile() ? this.profileTypeText(this.editingProfile() as Profile) : '--')
               this.DetailRow($r('app.string.config_detail_file'), this.editingProfile()?.file ?? '--')

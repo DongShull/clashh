@@ -2721,20 +2721,12 @@
       "value": "新建本地 YAML"
     },
     {
-      "name": "config_editor_yaml_copy_title",
-      "value": "另存为本地配置"
-    },
-    {
       "name": "config_editor_yaml_copy_action",
       "value": "复制为本地配置"
     },
     {
       "name": "config_editor_yaml_copy_suffix",
       "value": " 本地副本"
-    },
-    {
-      "name": "config_editor_yaml_edit_subtitle",
-      "value": "校验后保存；支持大文件分页编辑与本机草稿"
     },
     {
       "name": "config_editor_yaml_view_subtitle",
@@ -2749,28 +2741,12 @@
       "value": "继承原始配置规则"
     },
     {
-      "name": "config_editor_rules_count",
-      "value": "已覆写 %d 条规则"
-    },
-    {
       "name": "config_editor_params_title",
       "value": "参数覆写"
     },
     {
-      "name": "config_editor_params_inherit_all",
-      "value": "全部沿用原配置"
-    },
-    {
-      "name": "config_editor_params_summary",
-      "value": "日志 %s · 统一延迟 %s"
-    },
-    {
       "name": "config_editor_preview_title",
       "value": "生效预览与差异"
-    },
-    {
-      "name": "config_editor_preview_subtitle",
-      "value": "查看待应用配置、与原文差异及最近成功下发快照"
     },
     {
       "name": "config_editor_yaml_warning",
@@ -2785,28 +2761,12 @@
       "value": "校验"
     },
     {
-      "name": "config_editor_validated",
-      "value": "校验通过"
-    },
-    {
-      "name": "config_editor_validating",
-      "value": "校验中…"
-    },
-    {
       "name": "config_editor_validate_ok",
       "value": "已通过结构与内核校验，尚未写入或生效。"
     },
     {
-      "name": "config_editor_validate_failed",
-      "value": "校验未通过，未修改原配置：%s"
-    },
-    {
       "name": "config_editor_preview_diff",
       "value": "预览差异"
-    },
-    {
-      "name": "config_editor_hide_diff",
-      "value": "收起差异"
     },
     {
       "name": "config_editor_diff_title",
@@ -2837,10 +2797,6 @@
       "value": "删除本机草稿并放弃当前未保存修改？原始配置不会改变。"
     },
     {
-      "name": "config_editor_discard_done",
-      "value": "已丢弃草稿并重新读取原配置。"
-    },
-    {
       "name": "config_editor_unsaved_confirm",
       "value": "当前有未保存的编辑内容，确定离开吗？"
     },
@@ -2855,22 +2811,6 @@
     {
       "name": "config_editor_create_ok",
       "value": "已保存为独立本地配置，原配置未受影响。"
-    },
-    {
-      "name": "config_editor_save_local",
-      "value": "保存为本地配置"
-    },
-    {
-      "name": "config_editor_save_changes",
-      "value": "保存修改"
-    },
-    {
-      "name": "config_editor_large_file_banner",
-      "value": "大文件分页编辑模式（共 %d 行，第 %d / %d 页，当前 L%d–L%d）"
-    },
-    {
-      "name": "config_editor_large_file_hint",
-      "value": "单页最多 200 行以保持流畅；切页、校验或保存时会自动拼回整份 YAML 并完整校验。"
     },
     {
       "name": "config_editor_search_placeholder",
@@ -2891,10 +2831,6 @@
     {
       "name": "config_editor_page_next",
       "value": "下一页"
-    },
-    {
-      "name": "config_editor_summary_bar",
-      "value": "%d 节点 · %d 策略组 · %d 规则 · %d 顶层键"
     },
     {
       "name": "config_editor_reveal_sensitive",
@@ -2933,20 +2869,12 @@
       "value": "匹配值（如 example.com、192.168.0.0/16、443）"
     },
     {
-      "name": "config_editor_rule_match_no_value",
-      "value": "MATCH 规则无需匹配值"
-    },
-    {
       "name": "config_editor_rule_add",
       "value": "添加规则"
     },
     {
       "name": "config_editor_rule_update",
       "value": "更新规则"
-    },
-    {
-      "name": "config_editor_rule_cancel_edit",
-      "value": "取消编辑"
     },
     {
       "name": "config_editor_rule_filter_placeholder",
@@ -2987,14 +2915,6 @@
     {
       "name": "config_editor_rule_inherit_ok",
       "value": "已恢复继承原始配置规则。"
-    },
-    {
-      "name": "config_editor_rule_diff_stats",
-      "value": "变更前 %d 条 → 变更后 %d 条（+%d / -%d）"
-    },
-    {
-      "name": "config_editor_rule_diff_reordered",
-      "value": "共 %d 条规则，仅调整了匹配顺序"
     },
     {
       "name": "config_editor_params_hint",
@@ -3049,20 +2969,8 @@
       "value": "待应用配置复用真实加载构建器（含覆写与安全策略）；最近下发为内核最近一次成功加载请求。默认脱敏显示。"
     },
     {
-      "name": "config_editor_preview_fallback_note",
-      "value": "配置超过 RPC 单帧预览上限，已切换为本机脱敏等效构建预览。"
-    },
-    {
       "name": "config_editor_preview_no_applied",
       "value": "当前内核宿主尚未记录此配置的成功下发快照。"
-    },
-    {
-      "name": "config_editor_preview_truncated",
-      "value": "最多显示 20 万字符"
-    },
-    {
-      "name": "config_editor_preview_failed",
-      "value": "预览读取失败，未修改任何配置：%s"
     },
     {
       "name": "config_editor_err_conflict",
@@ -3131,6 +3039,26 @@
     {
       "name": "config_editor_err_requires_offline",
       "value": "保存本地 YAML 原文需要先断开 VPN 连接；规则与参数覆写支持在线受控重载。"
+    },
+    {
+      "name": "config_editor_failed",
+      "value": "操作未完成，请检查配置和内核状态后重试。"
+    },
+    {
+      "name": "config_editor_replace_draft",
+      "value": "已有新建草稿，保存副本草稿会覆盖它。继续吗？"
+    },
+    {
+      "name": "config_editor_preview_fallback_note",
+      "value": "配置过大，仅显示本地覆写和安全清洗结果，不含全部运行参数。"
+    },
+    {
+      "name": "config_editor_rule_pending",
+      "value": "请先添加、更新或取消正在编辑的规则。"
+    },
+    {
+      "name": "config_editor_rules_count",
+      "value": "已覆写 %d 条规则"
     }
   ]
 }
