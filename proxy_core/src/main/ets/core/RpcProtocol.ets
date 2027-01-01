@@ -92,7 +92,8 @@ export enum RpcMethod {
   /** 只构造最终下发请求，不加载、不启用连接；电脑端配置预览。 */
   PreviewProfile = 37,
   /** 最近一次成功加载的请求快照，不代表 Go 内核内部规范化后的配置。 */
-  QueryAppliedProfile = 38
+  QueryAppliedProfile = 38,
+  BandwidthTest = 39
 }
 
 /** RPC 请求 */

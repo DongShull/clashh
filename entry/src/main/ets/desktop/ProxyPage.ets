@@ -1,3 +1,4 @@
+import { BandwidthButton } from '../components/BandwidthButton';
 import { common } from '@kit.AbilityKit';
 import { ClashClient, ClashClientState, Proxy, ProxyGroup, RpcMethod } from 'proxy_core';
 import {
@@ -1693,6 +1694,7 @@ export struct ProxyPage {
             ForEach(this.modeKeys, (mode: string) => { this.modeSegment(mode) }, (mode: string) => mode)
           }.padding(3).backgroundColor(this.p().input).borderRadius(9)
         }
+        BandwidthButton({ vm: this.vm, target: group.name })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 5 }) {
             if (this.isGroupTesting(group.name)) {
@@ -1789,6 +1791,7 @@ export struct ProxyPage {
         }
 
         Blank()
+        BandwidthButton({ vm: this.vm, target: nodeName, group: group.name })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 4 }) {
             if (this.isNodeTesting(group.name, nodeName)) {

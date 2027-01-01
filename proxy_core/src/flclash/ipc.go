@@ -56,6 +56,7 @@ const (
 	HealthCheckBatch
 	GetVersion
 	GetMemory
+	BandwidthTest ClashRpcType = 39
 )
 
 // RPC 服务端并发处理帧上限
@@ -92,7 +93,7 @@ func parseRPCRequest(payload []byte) (RpcRequest, bool) {
 	if wire.Key == nil || wire.Method == nil {
 		return RpcRequest{}, false
 	}
-	if *wire.Method < int(QueryTrafficNow) || *wire.Method > int(GetMemory) {
+	if *wire.Method < int(QueryTrafficNow) || (*wire.Method > int(GetMemory) && *wire.Method != int(BandwidthTest)) {
 		return RpcRequest{}, false
 	}
 	return RpcRequest{Key: *wire.Key, Method: ClashRpcType(*wire.Method), Params: wire.Params}, true
@@ -266,6 +267,14 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 			return
 		}
 		ret.Error = "参数错误"
+	case BandwidthTest:
+		if len(request.Params) >= 2 {
+			action, _ := request.Params[0].(string)
+			data, _ := request.Params[1].(string)
+			ret.Result = handleBandwidth(action, data)
+		} else {
+			ret.Error = "参数错误"
+		}
 	case HealthCheck:
 		if len(request.Params) > 0 {
 			name, _ := request.Params[0].(string)

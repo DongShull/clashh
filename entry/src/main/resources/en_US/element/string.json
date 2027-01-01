@@ -1,6 +1,78 @@
 {
   "string": [
     {
+      "name": "bw_error",
+      "value": "Test failed. Check the proxy and endpoints. Partial results are estimates."
+    },
+    {
+      "name": "bw_timeout",
+      "value": "Timed out · Partial averages. Try a smaller size."
+    },
+    {
+      "name": "bw_cancelled",
+      "value": "Cancelled · Averages for transferred data"
+    },
+    {
+      "name": "bw_busy",
+      "value": "Another bandwidth test is running."
+    },
+    {
+      "name": "bw_direct",
+      "value": "Choose a proxy. Direct and blocking policies are unsupported."
+    },
+    {
+      "name": "bw_invalid",
+      "value": "Enter valid HTTPS URLs and whole numbers within range."
+    },
+    {
+      "name": "bw_done",
+      "value": "Complete · Average speeds"
+    },
+    {
+      "name": "bw_uploading",
+      "value": "Average download and live upload speeds"
+    },
+    {
+      "name": "bw_downloading",
+      "value": "Live download speed"
+    },
+    {
+      "name": "bw_connect",
+      "value": "Connecting to proxy…"
+    },
+    {
+      "name": "bw_cancel",
+      "value": "Cancel test"
+    },
+    {
+      "name": "bw_start",
+      "value": "Start test"
+    },
+    {
+      "name": "bw_ready",
+      "value": "Review the endpoints and data usage before starting."
+    },
+    {
+      "name": "bw_upload",
+      "value": "Upload URL and size (0–25, 0 disables)"
+    },
+    {
+      "name": "bw_download",
+      "value": "Download URL and limit (1–100)"
+    },
+    {
+      "name": "bw_group",
+      "value": "Only the group's selected proxy is tested. Uses proxy data for up to 20 s per direction."
+    },
+    {
+      "name": "bw_node",
+      "value": "Uses proxy data for up to 20 s per direction. Only generated test data is uploaded."
+    },
+    {
+      "name": "bw_title",
+      "value": "Bandwidth"
+    },
+    {
       "name": "proxy_cached_preview",
       "value": "Last known selections · Refreshing…"
     },

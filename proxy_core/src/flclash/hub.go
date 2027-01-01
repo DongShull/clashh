@@ -46,6 +46,7 @@ func handleInitClash(homeDirStr string) bool {
 func handleShutdown() bool {
 	applyLock.Lock()
 	defer applyLock.Unlock()
+	defaultBandwidthManager.Cancel("")
 	handleStopListener()
 	StopTun()
 	handleStopLog()

@@ -1,9 +1,10 @@
+import { BandwidthButton } from '../components/BandwidthButton';
 import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { showClashToast } from '../common/ClashPopup';
 // ProxyPage：代理页
 // 功能：模式切换（规则/全局/直连），代理组列表、节点选择、测速、搜索。
 //
-// 测速语义：这里只做“延迟探测”（HealthCheck/BatchHealthCheck 的客户端封装），
+// 测速语义：延迟按钮执行“延迟探测”（HealthCheck/BatchHealthCheck 的客户端封装），
 // 不是节点健康检查；延迟数字只代表一次探测结果，节点能否使用仍由 alive 等字段决定。
 // 因此旧结果只能显示为“旧”，不能伪装成刚测出的新结果，也不能据此判断节点健康。
 
@@ -369,6 +370,7 @@ export struct ProxyPage {
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.vm.testGroup(group); })
         }
+        BandwidthButton({ vm: this.vm, target: group.name })
         // 展开箭头
         Text(this.expandedNames.includes(group.name) ? '▾' : '▸')
           .fontSize(14)
@@ -413,6 +415,7 @@ export struct ProxyPage {
           .fontColor(this.delayColor(name, group.name))
           .onClick(() => { this.vm.testDelay(name, group.name); })
       }
+      BandwidthButton({ vm: this.vm, target: name, group: group.name })
       if (group.now === name) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(15)

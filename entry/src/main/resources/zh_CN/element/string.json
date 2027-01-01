@@ -1,6 +1,78 @@
 {
   "string": [
     {
+      "name": "bw_error",
+      "value": "测速失败，请检查代理和测速地址。已传输部分仅供参考。"
+    },
+    {
+      "name": "bw_timeout",
+      "value": "测速超时，显示已传输部分的平均速率。可减小测试大小重试。"
+    },
+    {
+      "name": "bw_cancelled",
+      "value": "已取消，显示已传输部分的平均速率。"
+    },
+    {
+      "name": "bw_busy",
+      "value": "已有带宽测速正在进行。"
+    },
+    {
+      "name": "bw_direct",
+      "value": "请选择代理节点，无法通过直连或拦截策略测速。"
+    },
+    {
+      "name": "bw_invalid",
+      "value": "请填写有效的HTTPS地址和范围内的整数大小。"
+    },
+    {
+      "name": "bw_done",
+      "value": "测速完成，显示平均速率"
+    },
+    {
+      "name": "bw_uploading",
+      "value": "下载为平均速率，上传为实时速率"
+    },
+    {
+      "name": "bw_downloading",
+      "value": "实时下载速率"
+    },
+    {
+      "name": "bw_connect",
+      "value": "正在连接代理…"
+    },
+    {
+      "name": "bw_cancel",
+      "value": "取消测速"
+    },
+    {
+      "name": "bw_start",
+      "value": "开始测速"
+    },
+    {
+      "name": "bw_ready",
+      "value": "确认地址和流量后开始"
+    },
+    {
+      "name": "bw_upload",
+      "value": "上传地址与大小（0–25，填0关闭）"
+    },
+    {
+      "name": "bw_download",
+      "value": "下载地址与上限（1–100）"
+    },
+    {
+      "name": "bw_group",
+      "value": "仅测策略组本次选中的代理出口。每个方向限时20秒，消耗代理流量。"
+    },
+    {
+      "name": "bw_node",
+      "value": "测速会消耗代理流量，每个方向限时20秒。上传仅发送生成的测试数据。"
+    },
+    {
+      "name": "bw_title",
+      "value": "带宽"
+    },
+    {
       "name": "proxy_cached_preview",
       "value": "上次选择 · 正在刷新…"
     },

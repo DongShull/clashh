@@ -153,6 +153,7 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 	currentConfig = cfg
 	configLock.Unlock()
 
+	defaultBandwidthManager.Cancel("")
 	executor.ApplyConfig(runtimeSafeConfig(cfg), true) // Apply the optional legacy cache first.
 	// Re-apply after the legacy cache so a stale or cross-profile cached
 	// GLOBAL value cannot override the validated manual/inherited route.

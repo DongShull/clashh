@@ -87,6 +87,29 @@ interface ChangeProxyResponse {
 }
 
 /** 共享同一批测速的宿主身份和成员索引。 */
+export interface BandwidthSnapshot {
+  taskId: string;
+  state: string;
+  phase: string;
+  failure: string;
+  downloadCurrentMbps: number;
+  downloadAvgMbps: number;
+  uploadCurrentMbps: number;
+  uploadAvgMbps: number;
+  downloadBytes: number;
+  uploadBytes: number;
+}
+
+interface BandwidthRequest {
+  identity: ProxySelectionIdentity | null;
+  'proxy-name': string;
+  'group-name': string;
+  'download-url': string;
+  'upload-url': string;
+  'download-bytes': number;
+  'upload-bytes': number;
+}
+
 interface ProbeSession {
   client: ClashClient;
   identity: ProxySelectionIdentity | null;
@@ -1565,6 +1588,48 @@ export class ProxyViewModel {
       // Keep independently obtained measurements when the final read fails.
     }
     if (run === this.delayGroupRun) this.notify();
+  }
+
+  /** Bandwidth uses the same profile guard as latency, with one active native transfer. */
+  async testBandwidth(name: string, group: string, download: string, upload: string,
+    downMiB: number, upMiB: number, stopped: () => boolean,
+    progress: (sample: BandwidthSnapshot) => void): Promise<void> {
+    const run = this.delayGroupRun;
+    beginDelayProbeUse();
+    try {
+      const session = await this.prepareProbeClient(run);
+      const current = (): boolean => !stopped() && run === this.delayGroupRun &&
+        session.client === this.client && session.switchEpoch === this.switchEpoch() &&
+        this.sameRuntimeIdentity(session.identity, this.runtimeIdentity());
+      if (!current() || !this.hasProbeMember(session, name, group)) throw new Error('cancelled');
+      const payload: BandwidthRequest = {
+        identity: session.identity,
+        'proxy-name': name, 'group-name': group, 'download-url': download.trim(),
+        'upload-url': upload.trim(), 'download-bytes': downMiB * 1048576, 'upload-bytes': upMiB * 1048576
+      };
+      const raw = await session.client.request(RpcMethod.BandwidthTest,
+        ['start', JSON.stringify(payload)], 5000);
+      let sample = JSON.parse(raw) as BandwidthSnapshot;
+      const id = sample.taskId;
+      try {
+        while (current() && sample.state === 'running' && id.length > 0) {
+          progress(sample);
+          await new Promise<void>((resolve) => { setTimeout(resolve, 250); });
+          if (!current()) break;
+          sample = JSON.parse(await session.client.request(RpcMethod.BandwidthTest,
+            ['query', id], 3000)) as BandwidthSnapshot;
+          if (sample.taskId !== id) throw new Error('mismatch');
+        }
+        if (!current()) throw new Error('cancelled');
+        progress(sample);
+      } finally {
+        if (id && sample.state === 'running') {
+          await session.client.request(RpcMethod.BandwidthTest, ['cancel', id], 3000);
+        }
+      }
+    } finally {
+      endDelayProbeUse();
+    }
   }
 
   /** Single-node and group tests share the same identity queue and six native slots. */

@@ -97,3 +97,5 @@ export const updateProvider: (name: string) => Promise<void>;
 
 /** 启动 Unix socket IPC 服务 */
 export const startIpc: (path: string) => void;
+
+export const bandwidthTest: (action: string, data: string) => string;
