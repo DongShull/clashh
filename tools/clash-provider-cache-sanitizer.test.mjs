@@ -323,7 +323,7 @@ test('unsafe local file provider paths are rejected without leaking URLs or path
     'geo', 'geo/geoip.dat', './geo/cn.mmdb', '.cache', '.cache/foo', 'desktop-drafts', 'desktop-drafts/draft.json',
     'config.yaml', './config.yaml', 'CONFIG.YAML', 'config.yaml.bak',
     'cache.db', './cache.db', 'cache.db-wal', 'cache.db-shm', 'cache.db-journal', 'cache.db.extra',
-    'vpn_session.json', 'traffic_sessions.json', 'traffic_monthly.json', 'desktop_traffic_ledger.json', 'desktop_traffic_ledger.db',
+    'per_app_proxy.json', 'per_app_proxy.json.tmp', 'vpn_session.json', 'traffic_sessions.json', 'traffic_monthly.json', 'desktop_traffic_ledger.json', 'desktop_traffic_ledger.db',
     'geoip.dat', 'geosite.dat', 'asn.mmdb', 'country.mmdb', 'profile-parsed.cache',
     'bad' + String.fromCharCode(0) + 'name.yaml', 'bad' + String.fromCharCode(10) + 'name.yaml', 'bad' + String.fromCharCode(127) + 'name.yaml',
     'a'.repeat(4097)

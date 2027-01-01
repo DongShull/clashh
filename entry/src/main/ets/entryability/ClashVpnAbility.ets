@@ -25,6 +25,8 @@ import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { LiveTrafficTrend, validLiveRates } from '../common/LiveTrafficTrend';
 import { pushVpnGoneToForms } from '../service/CardDisconnectPush';
 import { applyDomesticDirectRules } from '../service/DomesticDirectRules';
+import { applyPerAppToVpnConfig, PerAppProxyConfig } from '../service/PerAppProxy';
+import { PerAppProxyStore } from '../service/PerAppProxyStore';
 import { parseRuntimeProxySnapshot, resolveGlobalExit } from '../service/GlobalExitPolicy';
 import { MonthlyTrafficRecorder, MonthlyTrafficSnapshot, TrafficCounters } from '../service/MonthlyTrafficRecorder';
 import {
@@ -469,6 +471,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   private configRevision: number = 0;
   private appliedConfigRequest: string = '';
   private appliedDnsOverride: string = '';
+  private activePerAppConfig: PerAppProxyConfig = { mode: 'all', bundles: [] };
 
   /**
    * 日志采用有界原生环形缓冲 + 本线程轮询拉取。旧 libflclash.so 的 TSFN
@@ -1226,6 +1229,9 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     const startEpoch: number = ++this.lifecycleEpoch;
     this.startInProgress = true;
     try {
+    const policy = await new PerAppProxyStore(this.context).read();
+    if (startEpoch !== this.lifecycleEpoch) throw new Error(I18n.t('vpn_tun_create_failed'));
+    this.activePerAppConfig = policy;
     // Arm the fail-closed gate before creating the system VPN. Each callback
     // carries a duplicate FD scoped to this socket, not a reusable raw FD.
     if (installSocketProtection((id: number, fd: number): void => {
@@ -1420,6 +1426,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   protected buildVpnConfig(): vpnExtension.VpnConfig {
     const config = super.buildVpnConfig(this.optionState.ipv6 === true);
     if (deviceInfo.deviceType === '2in1') config.mtu = this.optionState.mtu ?? 1400;
+    applyPerAppToVpnConfig(config, this.activePerAppConfig);
     return config;
   }
 

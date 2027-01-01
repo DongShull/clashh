@@ -48,6 +48,7 @@ test('offline testDelay does not clear socket protection while startCore is awai
     'startListener', 'listenerStartStatus', 'startTun', 'getTunDiagnostics',
     'asyncTestDelay', 'waitForNetworkEvidence', 'stopTun', 'stopListener', 'LiveTrafficTrend',
     stripTypeScriptTypes(`
+      class PerAppProxyStore { async read() { return { mode: 'all', bundles: [] }; } }
       class FakeSuper { async stopVpn() {} }
       class Impl extends FakeSuper {
         optionState = {};
@@ -161,6 +162,7 @@ test('failed startCore resets startInProgress immediately during teardown so off
     'startListener', 'listenerStartStatus', 'startTun', 'getTunDiagnostics',
     'asyncTestDelay', 'waitForNetworkEvidence', 'stopTun', 'stopListener',
     stripTypeScriptTypes(`
+      class PerAppProxyStore { async read() { return { mode: 'all', bundles: [] }; } }
       class FakeSuper { async stopVpn() {} }
       class Impl extends FakeSuper {
         optionState = {};

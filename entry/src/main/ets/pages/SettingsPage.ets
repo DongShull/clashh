@@ -1,3 +1,4 @@
+import { PerAppSettings } from '../components/PerAppSettings';
 import { AppReleaseNotice } from '../components/AppReleaseNotice';
 import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { AppearanceChoice } from '../components/AppearanceChoice';
@@ -695,6 +696,9 @@ export struct SettingsPage {
                 this.SettingRow($r('sys.symbol.connection'), 'settings_item_ipv6', 'ipv6')
                 Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.network_acceleration'), 'settings_item_domestic', 'domestic')
+                Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
+                PerAppSettings({ lang: (this.language === 'auto' ? i18n.System.getSystemLanguage() : this.language)
+                  .startsWith('zh') ? 'zh' : 'en' }).padding(14)
               }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(12).clip(true)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
