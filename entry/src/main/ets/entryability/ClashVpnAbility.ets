@@ -902,6 +902,10 @@ export class ClashVpnServiceImpl extends ClashVpnService {
         const action = this.stringParam(request, 0, I18n.t('rpc_param_proxy'));
         return Native.bandwidthTest(action, this.stringParam(request, 1, I18n.t('rpc_param_proxy')));
       }
+      case RpcMethod.AiProbe: {
+        const action = this.stringParam(request, 0, I18n.t('rpc_param_proxy'));
+        return Native.aiProbe(action, this.stringParam(request, 1, I18n.t('rpc_param_proxy')));
+      }
       case RpcMethod.HealthCheck: {
         const groupName = request.params.length > 1 && typeof request.params[1] === 'string'
           ? request.params[1] as string

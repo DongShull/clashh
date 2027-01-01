@@ -22,14 +22,14 @@ export const inspect = () => ({ value, persisted, writes });
 }
 
 test('fresh install and stale version remain gated; reading failure is fail-closed', async () => {
-  for (const n of [0, 1, 2, 4]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
-  assert.equal((await harness(3, false, true)).hasAcceptedPrivacy({}), false);
+  for (const n of [0, 1, 2, 3, 5]) assert.equal((await harness(n)).hasAcceptedPrivacy({}), false);
+  assert.equal((await harness(4, false, true)).hasAcceptedPrivacy({}), false);
 });
 test('explicit accept persists current version; re-open is authorized', async () => {
   const h = await harness();
   assert.equal(h.hasAcceptedPrivacy({}), false);
   await h.acceptPrivacy({});
-  assert.deepEqual(h.inspect(), { value: 3, persisted: 3, writes: 1 });
+  assert.deepEqual(h.inspect(), { value: 4, persisted: 4, writes: 1 });
   assert.equal(h.hasAcceptedPrivacy({}), true);
 });
 test('flush rejection leaves the gate closed and can retry', async () => {

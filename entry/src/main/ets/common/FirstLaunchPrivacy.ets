@@ -4,7 +4,7 @@ import { preferences } from '@kit.ArkData';
 export const PRIVACY_ACCEPTED_EVENT: string = 'appPrivacyAccepted';
 const STORE: string = 'app_first_launch_privacy';
 const KEY: string = 'acceptedPolicyVersion';
-const POLICY_VERSION: number = 3;
+const POLICY_VERSION: number = 4;
 
 // Only explicit consent to this policy version can unlock business initialization.
 export function hasAcceptedPrivacy(context: common.Context): boolean {

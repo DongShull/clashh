@@ -299,7 +299,7 @@ func urlToTargetMetadata(parsed *url.URL) (C.Metadata, error) {
 
 // Pin one concrete adapter. Dialing the group after checking Unwrap could
 // select a different exit (including DIRECT) on the next round-robin turn.
-func bandwidthExit(cur C.Proxy, meta *C.Metadata) (C.Proxy, string) {
+func pinProbeExit(cur C.Proxy, meta *C.Metadata) (C.Proxy, string) {
 	for depth := 0; depth < 16 && cur != nil; depth++ {
 		if isNonProxyAdapterType(cur.Type()) || cur.Type() == C.Relay {
 			return nil, "direct_not_allowed"
@@ -457,7 +457,7 @@ func (m *bandwidthTaskManager) Start(
 	if err != nil {
 		return bandwidthFailureSnapshot(normalized.ProxyName, normalized.GroupName, "error", "invalid")
 	}
-	proxy, reason := bandwidthExit(proxy, &dlMeta)
+	proxy, reason := pinProbeExit(proxy, &dlMeta)
 	if reason != "" {
 		return bandwidthFailureSnapshot(normalized.ProxyName, normalized.GroupName, "error", reason)
 	}
@@ -547,7 +547,7 @@ func (m *bandwidthTaskManager) Cancel(taskID string) bool {
 	return len(targets) > 0
 }
 
-func buildProxiedBandwidthClient(proxy C.Proxy) (*http.Client, error) {
+func buildProxiedHTTPClient(proxy C.Proxy, handshake time.Duration, dialCtx context.Context) (*http.Client, error) {
 	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
 	if err != nil {
 		return nil, err
@@ -559,29 +559,40 @@ func buildProxiedBandwidthClient(proxy C.Proxy) (*http.Client, error) {
 				return nil, err
 			}
 			meta.NetWork = C.TCP
+			// The HTTP transport detaches its dial from request cancellation.
+			// A dedicated, single-request client can use the original deadline.
+			if dialCtx != nil {
+				ctx = dialCtx
+			}
 			return proxy.DialContext(ctx, &meta)
 		},
 		DisableCompression:    true,
 		DisableKeepAlives:     true,
-		TLSHandshakeTimeout:   10 * time.Second,
+		TLSHandshakeTimeout:   handshake,
 		ExpectContinueTimeout: 1 * time.Second,
 		TLSClientConfig:       tlsConfig,
 	}
-	return &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if via[0].Method != http.MethodGet {
-				return http.ErrUseLastResponse
-			}
-			if len(via) >= bandwidthMaxRedirects {
-				return fmt.Errorf("too many redirects")
-			}
-			if !strings.EqualFold(req.URL.Scheme, "https") {
-				return fmt.Errorf("https redirect required")
-			}
-			return nil
-		},
-	}, nil
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+func buildProxiedBandwidthClient(proxy C.Proxy) (*http.Client, error) {
+	client, err := buildProxiedHTTPClient(proxy, 10*time.Second, nil)
+	if err != nil {
+		return nil, err
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if via[0].Method != http.MethodGet {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= bandwidthMaxRedirects {
+			return fmt.Errorf("too many redirects")
+		}
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("https redirect required")
+		}
+		return nil
+	}
+	return client, nil
 }
 
 type uploadPayloadReader struct {

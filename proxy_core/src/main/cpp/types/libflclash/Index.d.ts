@@ -102,3 +102,4 @@ export const updateProvider: (name: string) => Promise<void>;
 export const startIpc: (path: string) => void;
 
 export const bandwidthTest: (action: string, data: string) => string;
+export const aiProbe: (action: string, data: string) => string;

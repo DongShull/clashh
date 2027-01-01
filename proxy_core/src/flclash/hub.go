@@ -47,6 +47,7 @@ func handleShutdown() bool {
 	applyLock.Lock()
 	defer applyLock.Unlock()
 	defaultBandwidthManager.Cancel("")
+	defaultAI.cancelAll()
 	handleStopListener()
 	StopTun()
 	handleStopLog()

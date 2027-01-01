@@ -213,6 +213,17 @@ func bandwidthTest(env js.Env, this js.Value, args []js.Value) any {
 	return handleBandwidth("", "")
 }
 
+func aiProbe(env js.Env, this js.Value, args []js.Value) any {
+	if len(args) == 2 {
+		action, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
+		data, _ := napi.GetValueStringUtf8(env.Env, args[1].Value)
+		if !nativeArgTooLarge([]byte(data)) {
+			return handleAIProbe(action, data)
+		}
+	}
+	return handleAIProbe("", "")
+}
+
 // asyncTestDelay：延迟测试
 func asyncTestDelay(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
@@ -505,6 +516,7 @@ func init() {
 	entry.Export("getProxies", js.AsCallback(getProxies))
 	entry.Export("changeProxy", js.AsCallback(changeProxy))
 	entry.Export("bandwidthTest", js.AsCallback(bandwidthTest))
+	entry.Export("aiProbe", js.AsCallback(aiProbe))
 	entry.Export("asyncTestDelay", js.AsCallback(asyncTestDelay))
 	entry.Export("getConnections", js.AsCallback(getConnections))
 	entry.Export("closeConnections", js.AsCallback(closeConnections))

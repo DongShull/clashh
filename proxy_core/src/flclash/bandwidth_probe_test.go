@@ -400,14 +400,14 @@ func TestBandwidthPinsSelectedExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := adapter.NewProxy(sel)
-	exit, reason := bandwidthExit(group, &C.Metadata{})
+	exit, reason := pinProbeExit(group, &C.Metadata{})
 	if err := sel.Set("DIRECT"); err != nil {
 		t.Fatal(err)
 	}
 	if reason != "" || exit != leaf {
 		t.Fatalf("unexpected exit: %v %s", exit, reason)
 	}
-	if _, reason := bandwidthExit(group, &C.Metadata{}); reason != "direct_not_allowed" {
+	if _, reason := pinProbeExit(group, &C.Metadata{}); reason != "direct_not_allowed" {
 		t.Fatal(reason)
 	}
 }

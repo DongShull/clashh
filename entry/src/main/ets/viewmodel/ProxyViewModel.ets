@@ -1,3 +1,4 @@
+import { AiSnapshot } from '../service/AiProbe';
 // ProxyViewModel：代理页 / 工具页数据模型
 // 负责获取代理组、切换节点、延迟（测速，不是健康检查）以及请求记录/连接列表的状态归并。
 //
@@ -98,6 +99,12 @@ export interface BandwidthSnapshot {
   uploadAvgMbps: number;
   downloadBytes: number;
   uploadBytes: number;
+}
+
+interface AiRequest {
+  identity: ProxySelectionIdentity | null;
+  'proxy-name': string;
+  'group-name': string;
 }
 
 interface BandwidthRequest {
@@ -1588,6 +1595,58 @@ export class ProxyViewModel {
       // Keep independently obtained measurements when the final read fails.
     }
     if (run === this.delayGroupRun) this.notify();
+  }
+
+  aiProbeStamp(name: string, group: string): string {
+    const parts: string[] = [name, group, JSON.stringify(this.runtimeIdentity()), String(this.switchEpoch()),
+      String(this.delayGroupRun), this.profileCacheKey, this.proxies[group]?.now ?? ''];
+    let node = this.proxyForGroup(name, group);
+    for (let i = 0; i < 16 && node; i++) {
+      parts.push(node.name, node.type, node.now ?? '');
+      if (!node.now) break;
+      node = this.proxyForGroup(node.now, node.name);
+    }
+    return JSON.stringify(parts);
+  }
+
+  async testAiProbe(name: string, group: string, stopped: () => boolean,
+    progress: (sample: AiSnapshot) => void): Promise<void> {
+    const run = this.delayGroupRun;
+    beginDelayProbeUse();
+    try {
+      const session = await this.prepareProbeClient(run);
+      const stamp = this.aiProbeStamp(name, group);
+      const current = (): boolean => !stopped() && stamp === this.aiProbeStamp(name, group) && run === this.delayGroupRun &&
+        session.client === this.client && session.switchEpoch === this.switchEpoch() &&
+        this.sameRuntimeIdentity(session.identity, this.runtimeIdentity());
+      if (!current() || !this.hasProbeMember(session, name, group)) throw new Error('cancelled');
+      const payload: AiRequest = {
+        identity: session.identity,
+        'proxy-name': name, 'group-name': group
+      };
+      const raw = await session.client.request(RpcMethod.AiProbe,
+        ['start', JSON.stringify(payload)], 5000);
+      let sample = JSON.parse(raw) as AiSnapshot;
+      const id = sample.taskId;
+      try {
+        while (current() && sample.state === 'running' && id.length > 0) {
+          progress(sample);
+          await new Promise<void>((resolve) => { setTimeout(resolve, 250); });
+          if (!current()) break;
+          sample = JSON.parse(await session.client.request(RpcMethod.AiProbe,
+            ['query', id], 3000)) as AiSnapshot;
+          if (sample.taskId !== id) throw new Error('mismatch');
+        }
+        if (!current()) throw new Error('cancelled');
+        progress(sample);
+      } finally {
+        if (id && sample.state === 'running') {
+          await session.client.request(RpcMethod.AiProbe, ['cancel', id], 3000);
+        }
+      }
+    } finally {
+      endDelayProbeUse();
+    }
   }
 
   /** Bandwidth uses the same profile guard as latency, with one active native transfer. */

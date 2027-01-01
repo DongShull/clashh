@@ -1,4 +1,5 @@
 import { BandwidthButton } from '../components/BandwidthButton';
+import { AiProbeButton } from '../components/AiProbeButton';
 import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { showClashToast } from '../common/ClashPopup';
 // ProxyPage：代理页
@@ -371,6 +372,7 @@ export struct ProxyPage {
             .onClick(() => { this.vm.testGroup(group); })
         }
         BandwidthButton({ vm: this.vm, target: group.name })
+        AiProbeButton({ vm: this.vm, target: group.name })
         // 展开箭头
         Text(this.expandedNames.includes(group.name) ? '▾' : '▸')
           .fontSize(14)
@@ -416,6 +418,7 @@ export struct ProxyPage {
           .onClick(() => { this.vm.testDelay(name, group.name); })
       }
       BandwidthButton({ vm: this.vm, target: name, group: group.name })
+      AiProbeButton({ vm: this.vm, target: name, group: group.name })
       if (group.now === name) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(15)

@@ -1,4 +1,5 @@
 import { BandwidthButton } from '../components/BandwidthButton';
+import { AiProbeButton } from '../components/AiProbeButton';
 import { readProxyDisplay, saveProxyDisplay } from '../service/ProfileCache';
 import { showClashToast } from '../common/ClashPopup';
 // HomeProxySection：首页代理区
@@ -705,6 +706,7 @@ export struct HomeProxySection {
             })
         }
         BandwidthButton({ vm: this.vm, target: row.group, onTap: () => { this.markInnerClick(); } })
+        AiProbeButton({ vm: this.vm, target: row.group, onTap: () => { this.markInnerClick(); } })
         // 展开箭头
         Text(row.expanded ? '▾' : '▸')
           .fontSize(14)
@@ -749,6 +751,7 @@ export struct HomeProxySection {
           })
       }
       BandwidthButton({ vm: this.vm, target: row.name, group: row.group, onTap: () => { this.markInnerClick(); } })
+      AiProbeButton({ vm: this.vm, target: row.name, group: row.group, onTap: () => { this.markInnerClick(); } })
       if (row.selected) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(15)
