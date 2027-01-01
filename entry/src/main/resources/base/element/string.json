@@ -2807,6 +2807,366 @@
     {
       "name": "home_ip_hide",
       "value": "收起 IP"
+    },
+    {
+      "name": "config_new_yaml",
+      "value": "新建配置"
+    },
+    {
+      "name": "config_editor_section_title",
+      "value": "配置与规则"
+    },
+    {
+      "name": "config_editor_yaml_edit",
+      "value": "编辑本地 YAML"
+    },
+    {
+      "name": "config_editor_yaml_view",
+      "value": "查看原始 YAML"
+    },
+    {
+      "name": "config_editor_yaml_new_title",
+      "value": "新建本地 YAML"
+    },
+    {
+      "name": "config_editor_yaml_copy_action",
+      "value": "复制为本地配置"
+    },
+    {
+      "name": "config_editor_yaml_copy_suffix",
+      "value": " 本地副本"
+    },
+    {
+      "name": "config_editor_yaml_view_subtitle",
+      "value": "默认脱敏只读查看，可复制为独立本地配置编辑"
+    },
+    {
+      "name": "config_editor_rules_title",
+      "value": "规则覆写"
+    },
+    {
+      "name": "config_editor_rules_inherit",
+      "value": "继承原始配置规则"
+    },
+    {
+      "name": "config_editor_params_title",
+      "value": "参数覆写"
+    },
+    {
+      "name": "config_editor_preview_title",
+      "value": "生效预览与差异"
+    },
+    {
+      "name": "config_editor_yaml_warning",
+      "value": "YAML 可能包含节点凭据，仅在本机编辑，不写入日志或上传。"
+    },
+    {
+      "name": "config_editor_yaml_placeholder",
+      "value": "在此输入完整 Clash YAML（包含 proxies、proxy-groups、rules 等）"
+    },
+    {
+      "name": "config_editor_validate",
+      "value": "校验"
+    },
+    {
+      "name": "config_editor_validate_ok",
+      "value": "已通过结构与内核校验，尚未写入或生效。"
+    },
+    {
+      "name": "config_editor_preview_diff",
+      "value": "预览差异"
+    },
+    {
+      "name": "config_editor_diff_title",
+      "value": "保存前差异预览（默认脱敏）"
+    },
+    {
+      "name": "config_editor_diff_empty",
+      "value": "无可见顶层差异。"
+    },
+    {
+      "name": "config_editor_save_draft",
+      "value": "存为草稿"
+    },
+    {
+      "name": "config_editor_draft_saved",
+      "value": "草稿已保存到本机，尚未应用。"
+    },
+    {
+      "name": "config_editor_draft_restored",
+      "value": "已恢复本机保存的草稿，尚未应用。"
+    },
+    {
+      "name": "config_editor_discard_draft",
+      "value": "丢弃并重读"
+    },
+    {
+      "name": "config_editor_discard_confirm",
+      "value": "删除本机草稿并放弃当前未保存修改？原始配置不会改变。"
+    },
+    {
+      "name": "config_editor_unsaved_confirm",
+      "value": "当前有未保存的编辑内容，确定离开吗？"
+    },
+    {
+      "name": "config_editor_save_source_confirm",
+      "value": "保存前需确认 VPN 已断开；将校验并替换此本地 YAML，保留独立规则与参数覆写，失败将恢复旧配置。"
+    },
+    {
+      "name": "config_editor_save_source_ok",
+      "value": "本地 YAML 已校验并保存。"
+    },
+    {
+      "name": "config_editor_create_ok",
+      "value": "已保存为独立本地配置，原配置未受影响。"
+    },
+    {
+      "name": "config_editor_search_placeholder",
+      "value": "搜索关键词定位行（如 rules、proxies、域名）"
+    },
+    {
+      "name": "config_editor_search_action",
+      "value": "定位"
+    },
+    {
+      "name": "config_editor_search_empty",
+      "value": "未找到匹配行。"
+    },
+    {
+      "name": "config_editor_page_prev",
+      "value": "上一页"
+    },
+    {
+      "name": "config_editor_page_next",
+      "value": "下一页"
+    },
+    {
+      "name": "config_editor_reveal_sensitive",
+      "value": "显示敏感内容"
+    },
+    {
+      "name": "config_editor_hide_sensitive",
+      "value": "隐藏敏感内容"
+    },
+    {
+      "name": "config_editor_reveal_confirm",
+      "value": "可能显示节点凭据、订阅地址及服务器信息。仅在本机显示，不写入日志或上传，截图分享前请先隐藏。"
+    },
+    {
+      "name": "config_editor_rules_hint",
+      "value": "每行一条规则按顺序匹配；原始 YAML 和订阅地址不变，订阅更新也会保留独立规则。"
+    },
+    {
+      "name": "config_editor_rules_mode_structured",
+      "value": "常用规则"
+    },
+    {
+      "name": "config_editor_rules_mode_text",
+      "value": "文本编辑"
+    },
+    {
+      "name": "config_editor_rule_type",
+      "value": "规则类型"
+    },
+    {
+      "name": "config_editor_rule_target",
+      "value": "策略目标"
+    },
+    {
+      "name": "config_editor_rule_value_placeholder",
+      "value": "匹配值（如 example.com、192.168.0.0/16、443）"
+    },
+    {
+      "name": "config_editor_rule_add",
+      "value": "添加规则"
+    },
+    {
+      "name": "config_editor_rule_update",
+      "value": "更新规则"
+    },
+    {
+      "name": "config_editor_rule_filter_placeholder",
+      "value": "筛选草稿规则（最多展示 100 项，文本保留全部）"
+    },
+    {
+      "name": "config_editor_rule_advanced_hint",
+      "value": "该高级规则请切换到「文本编辑」修改。"
+    },
+    {
+      "name": "config_editor_rule_move_up",
+      "value": "上移"
+    },
+    {
+      "name": "config_editor_rule_move_down",
+      "value": "下移"
+    },
+    {
+      "name": "config_editor_rule_apply",
+      "value": "校验并应用"
+    },
+    {
+      "name": "config_editor_rule_inherit_action",
+      "value": "恢复继承原文"
+    },
+    {
+      "name": "config_editor_rule_apply_confirm",
+      "value": "将通过内核校验并保存独立规则；若为当前配置将受控重载，失败自动回退且不生效。"
+    },
+    {
+      "name": "config_editor_rule_inherit_confirm",
+      "value": "清除独立规则并恢复继承原始配置规则？"
+    },
+    {
+      "name": "config_editor_rule_apply_ok",
+      "value": "独立规则已校验并生效，原始订阅未修改。"
+    },
+    {
+      "name": "config_editor_rule_inherit_ok",
+      "value": "已恢复继承原始配置规则。"
+    },
+    {
+      "name": "config_editor_params_hint",
+      "value": "只覆写日志级别和统一延迟，不修改订阅原文及监听安全策略；订阅更新保留此设置。"
+    },
+    {
+      "name": "config_editor_param_log_level",
+      "value": "日志级别 (log-level)"
+    },
+    {
+      "name": "config_editor_param_unified_delay",
+      "value": "统一延迟 (unified-delay)"
+    },
+    {
+      "name": "config_editor_param_inherit",
+      "value": "沿用原配置"
+    },
+    {
+      "name": "config_editor_param_on",
+      "value": "开启"
+    },
+    {
+      "name": "config_editor_param_off",
+      "value": "关闭"
+    },
+    {
+      "name": "config_editor_param_reset",
+      "value": "恢复全部沿用"
+    },
+    {
+      "name": "config_editor_param_apply_confirm",
+      "value": "将校验并保存此配置的独立参数；若为当前配置将受控重载，失败自动回退。"
+    },
+    {
+      "name": "config_editor_param_apply_ok",
+      "value": "独立参数已校验并保存，原始配置未修改。"
+    },
+    {
+      "name": "config_editor_preview_tab_prepared",
+      "value": "待应用配置"
+    },
+    {
+      "name": "config_editor_preview_tab_diff",
+      "value": "与原文差异"
+    },
+    {
+      "name": "config_editor_preview_tab_applied",
+      "value": "最近下发"
+    },
+    {
+      "name": "config_editor_preview_note",
+      "value": "待应用配置复用真实加载构建器（含覆写与安全策略）；最近下发为内核最近一次成功加载请求。默认脱敏显示。"
+    },
+    {
+      "name": "config_editor_preview_no_applied",
+      "value": "当前内核宿主尚未记录此配置的成功下发快照。"
+    },
+    {
+      "name": "config_editor_err_conflict",
+      "value": "原配置文件已发生变化，未覆盖。请保留草稿或丢弃重读后再保存。"
+    },
+    {
+      "name": "config_editor_err_core_invalid",
+      "value": "内核配置校验未通过（YAML 语法、节点或规则不合法），修改未生效。"
+    },
+    {
+      "name": "config_editor_err_name_invalid",
+      "value": "配置名称需为 1–80 个字符。"
+    },
+    {
+      "name": "config_editor_err_local_only",
+      "value": "远程订阅不可直接修改原文；可复制为本地配置或使用规则/参数覆写。"
+    },
+    {
+      "name": "config_editor_err_profile_unavailable",
+      "value": "此配置存在待处理的恢复或清理快照，请先在配置列表完成处理。"
+    },
+    {
+      "name": "config_editor_err_rollback_failed",
+      "value": "应用失败且回滚未确认，请先检查配置安全副本，不要继续切换。"
+    },
+    {
+      "name": "config_editor_err_rule_target",
+      "value": "规则类型或策略目标无效，请从当前配置存在的策略中选择。"
+    },
+    {
+      "name": "config_editor_err_rule_value",
+      "value": "规则匹配值不能为空，不能包含逗号或换行，且不超过 512 字符。"
+    },
+    {
+      "name": "config_editor_err_rule_port",
+      "value": "端口格式无效（应为 1–65535 或起止范围如 80-443）。"
+    },
+    {
+      "name": "config_editor_err_rule_duplicate",
+      "value": "草稿中已存在相同规则，未重复添加。"
+    },
+    {
+      "name": "config_editor_err_rule_limit",
+      "value": "独立规则数量已达 2000 条上限。"
+    },
+    {
+      "name": "config_editor_err_rule_invalid",
+      "value": "独立规则格式不合法（单条不超 1024 字符、总数不超 2000 条且不含非法控制字符），未生效。"
+    },
+    {
+      "name": "config_editor_err_param_invalid",
+      "value": "参数覆写仅支持受控的日志级别与统一延迟字段，未生效。"
+    },
+    {
+      "name": "config_editor_err_preview_too_large",
+      "value": "配置体积超过单帧预览上限。"
+    },
+    {
+      "name": "config_editor_err_too_large",
+      "value": "配置体积超过 10 MiB 上限，未读取或保存。"
+    },
+    {
+      "name": "config_editor_err_provider_path",
+      "value": "本地 Provider 文件路径超出安全目录范围，校验未通过。"
+    },
+    {
+      "name": "config_editor_err_requires_offline",
+      "value": "保存本地 YAML 原文需要先断开 VPN 连接；规则与参数覆写支持在线受控重载。"
+    },
+    {
+      "name": "config_editor_failed",
+      "value": "操作未完成，请检查配置和内核状态后重试。"
+    },
+    {
+      "name": "config_editor_replace_draft",
+      "value": "已有新建草稿，保存副本草稿会覆盖它。继续吗？"
+    },
+    {
+      "name": "config_editor_preview_fallback_note",
+      "value": "配置过大，仅显示本地覆写和安全清洗结果，不含全部运行参数。"
+    },
+    {
+      "name": "config_editor_rule_pending",
+      "value": "请先添加、更新或取消正在编辑的规则。"
+    },
+    {
+      "name": "config_editor_rules_count",
+      "value": "已覆写 %d 条规则"
     }
   ]
 }

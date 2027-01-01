@@ -1,4 +1,4 @@
-/** PC rule override only: keeps network/listener policy, raw subscription and other YAML fields untouched. */
+/** Per-profile rule override: keeps network/listener policy, raw subscription and other YAML fields untouched. */
 export function validDesktopRuleOverride(value: Object | undefined): boolean {
   if (value === undefined) return true;
   if (!Array.isArray(value) || value.length > 2000) return false;

@@ -255,3 +255,15 @@ test('hiding preview revokes disclosure and changing selection while dialog is o
   const pending=h.revealPreview('source');h.clearPreview();h.selectedUid='b';resolve(true);await pending;
   assert.equal(calls,0);assert.equal(h.previewReveal,false);
 });
+
+test('phone review rejects concurrent source or override changes before core reload or writes', async () => {
+  const h = repoHarness();
+  const expected = structuredClone(h.original);
+  await assert.rejects(h.repo.applyDesktopRules('a', ['MATCH,REJECT'], expected, 'stale'), /DRAFT_CONFLICT/);
+  h.state.profiles[0].desktopRuleOverride = ['MATCH,DIRECT'];
+  await assert.rejects(h.repo.applyDesktopConfigOverrides('a', {'log-level':'error'}, expected, 'old'), /DRAFT_CONFLICT/);
+  await assert.rejects(h.repo.updateDesktopLocal('a', 'New', 'new', 'old', async()=>{}, expected), /DRAFT_CONFLICT/);
+  assert.equal(h.writes(), 0);
+  assert.equal(h.reloads(), 0);
+  assert.equal(h.validatedDrafts.length, 0);
+});
