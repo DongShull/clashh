@@ -68,7 +68,10 @@ async function download(asset: string, path: string, progress: (bytes: number) =
     }
   } catch (error) {
     if (failure) throw new Error(failure);
-    throw error as Error;
+    const original = error as BusinessError;
+    const wrapped = new Error(original?.message ?? String(error));
+    if (original?.code !== undefined) (wrapped as BusinessError).code = original.code;
+    throw wrapped;
   } finally {
     if (!failure) client.destroy();
   }

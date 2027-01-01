@@ -43,6 +43,8 @@ function fixture(problem = '') {
       urls.push(url);
       receive(data.subarray(0, 100));
       if (problem === 'timeout') throw new Error('timeout');
+      if (problem === 'business') throw { message: 'request failed', code: 2300028 };
+      if (problem === 'raw') throw 'HTTP 502';
       if (problem === 'oversize') receive({ byteLength: 129 * 1024 * 1024 });
       if (problem !== 'truncated') receive(data.subarray(100));
       return problem === 'http' ? 503 : 200;
@@ -78,6 +80,7 @@ test('Geo downloads commit all four mihomo file names individually after verific
 });
 
 for (const [problem, reason] of Object.entries({ offline: 'offline', timeout: 'network', truncated: 'invalid',
+  business: 'network (2300028)', raw: 'network (HTTP 502)',
   oversize: 'invalid', short: 'storage', rename: 'storage', digest: 'invalid', http: 'network (HTTP 503)' })) {
   test('Geo preserves old bytes and removes temporary file on ' + problem, async () => {
     const f = fixture(problem);
