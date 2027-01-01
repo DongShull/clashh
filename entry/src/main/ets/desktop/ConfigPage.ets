@@ -1718,7 +1718,7 @@ export struct ConfigPage {
       Text(L(this.lang, '只开放已核实的日志级别、统一延迟；其余字段沿用来源与全局安全设置。订阅更新保留这些选择。', 'Only verified log level and unified delay are exposed. Other fields inherit source and global safety settings. Subscription updates retain these choices.')).fontSize(this.fs(11)).fontColor(this.p().secondary)
       if (this.parameterUid === this.selectedUid) {
         ProfileParameterFields({ parameterLog: $parameterLog, parameterDelay: $parameterDelay,
-          lang: this.lang, colors: this.p(), size: this.fs(12), editable: this.canOperate() })
+          lang: this.lang, colors: this.p(), fieldFontSize: this.fs(12), editable: this.canOperate() })
         Row({ space: 8 }) {
           Button(L(this.lang, '校验并应用', 'Validate and apply')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { void this.applyParameterDraft(); })
           Button(L(this.lang, '取消', 'Cancel')).fontSize(this.fs(12)).height(32).enabled(this.canOperate()).onClick(() => { this.cancelParameterDraft(); })

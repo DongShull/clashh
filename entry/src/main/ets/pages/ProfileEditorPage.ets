@@ -67,7 +67,7 @@ export struct ProfileEditorPage {
     return this.mode === 'yaml' && this.profile?.type !== ProfileType.Local && !this.copySource;
   }
 
-  private key(): string {
+  private draftKey(): string {
     if (this.mode === 'rules') return 'rules-' + this.uid;
     return this.mode === 'new' || this.copySource ? 'new' : 'source-' + this.uid;
   }
@@ -140,7 +140,7 @@ export struct ProfileEditorPage {
       this.delay = cfg?.['unified-delay'] === undefined ? '' : cfg['unified-delay'] ? 'on' : 'off';
       this.saved = JSON.stringify([this.logLevel, this.delay]);
     } else {
-      const draft = await this.drafts.read(this.key());
+      const draft = await this.drafts.read(this.draftKey());
       this.baseline = draft?.baseline ?? this.source;
       this.title = draft?.name ?? this.profile?.name ?? '';
       let body = this.source;
@@ -225,7 +225,7 @@ export struct ProfileEditorPage {
       if (!await this.confirm('config_editor_param_apply_confirm')) return;
       await this.repo.applyDesktopConfigOverrides(this.uid, params, this.profile, this.source);
       message = 'config_editor_param_apply_ok';
-    } else if (this.key() === 'new') {
+    } else if (this.draftKey() === 'new') {
       await this.repo.createDesktopLocal(this.title, body);
     } else {
       if (!await this.confirm('config_editor_save_source_confirm')) return;
@@ -237,7 +237,7 @@ export struct ProfileEditorPage {
       message = 'config_editor_save_source_ok';
     }
     if (this.mode !== 'params') {
-      try { await this.drafts.remove(this.key()); } catch (_) { /* already committed */ }
+      try { await this.drafts.remove(this.draftKey()); } catch (_) { /* already committed */ }
     }
     this.finished(name);
     showClashToast(this.getUIContext(), I18n.t(message));
@@ -257,7 +257,7 @@ export struct ProfileEditorPage {
       if (this.mode === 'preview') return await this.preview(action);
       if (action === 'discard') {
         if (!await this.confirm('config_editor_discard_confirm')) return;
-        await this.drafts.remove(this.key());
+        await this.drafts.remove(this.draftKey());
         this.copySource = false;
         return await this.load();
       }
@@ -280,8 +280,8 @@ export struct ProfileEditorPage {
         return;
       }
       if (action === 'draft') {
-        await this.drafts.write(this.key(), { schema: 1, uid: this.key() === 'new' ? '' : this.uid,
-          name: this.title, body: body, baseline: this.key().startsWith('source-') ? this.baseline : '', savedAt: Date.now() });
+        await this.drafts.write(this.draftKey(), { schema: 1, uid: this.draftKey() === 'new' ? '' : this.uid,
+          name: this.title, body: body, baseline: this.draftKey().startsWith('source-') ? this.baseline : '', savedAt: Date.now() });
         this.saved = body;
         this.savedName = this.title;
         this.status = I18n.t('config_editor_draft_saved');
@@ -471,7 +471,7 @@ export struct ProfileEditorPage {
     } else if (this.mode === 'params') {
       Text($r('app.string.config_editor_params_hint')).fontSize(14)
       ProfileParameterFields({ parameterLog: $logLevel, parameterDelay: $delay, lang: '',
-        colors: palette(this.context.config.colorMode === 0), size: 15, editable: !this.busy })
+        colors: palette(this.context.config.colorMode === 0), fieldFontSize: 15, editable: !this.busy })
       Button($r('app.string.config_editor_param_reset')).height(44).buttonStyle(ButtonStyleMode.TEXTUAL)
         .onClick(() => { this.logLevel = ''; this.delay = ''; })
     } else if (this.remote()) {

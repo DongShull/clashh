@@ -68,7 +68,7 @@ async function download(asset: string, path: string, progress: (bytes: number) =
     }
   } catch (error) {
     if (failure) throw new Error(failure);
-    throw error;
+    throw error as Error;
   } finally {
     if (!failure) client.destroy();
   }

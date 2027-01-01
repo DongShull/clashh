@@ -10,7 +10,7 @@ export struct ProfileParameterFields {
   @Link parameterLog: string;
   @Link parameterDelay: string;
   @Prop lang: string;
-  @Prop size: number;
+  @Prop fieldFontSize: number;
   @Prop editable: boolean;
   @Prop colors: DesktopPalette;
 
@@ -26,9 +26,9 @@ export struct ProfileParameterFields {
 
   @Builder private field(title: string, choices: string[], value: string, log: boolean) {
     Row({ space: 8 }) {
-      Text(title).fontSize(this.size).fontColor(this.colors.text).layoutWeight(1)
+      Text(title).fontSize(this.fieldFontSize).fontColor(this.colors.text).layoutWeight(1)
       Select(choices.map((key: string): SelectOption => ({ value: this.option(key) })))
-        .value(this.option(value)).font({ size: this.size }).height(this.lang ? 36 : 46)
+        .value(this.option(value)).font({ size: this.fieldFontSize }).height(this.lang ? 36 : 46)
         .backgroundColor(this.colors.input).fontColor(this.colors.text)
         .menuBackgroundColor(this.colors.surface).optionBgColor(this.colors.surface)
         .optionFontColor(this.colors.text).enabled(this.editable)
