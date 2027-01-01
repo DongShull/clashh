@@ -17,6 +17,7 @@ import (
 	"github.com/metacubex/mihomo/component/ca"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 const (
@@ -42,13 +43,14 @@ const (
 
 // BandwidthTestParams defines a single node/group bandwidth test request.
 type BandwidthTestParams struct {
-	GroupName     string `json:"group-name,omitempty"`
-	ProxyName     string `json:"proxy-name"`
-	DownloadURL   string `json:"download-url"`
-	UploadURL     string `json:"upload-url,omitempty"`
-	DownloadBytes int64  `json:"download-bytes"`
-	UploadBytes   int64  `json:"upload-bytes,omitempty"`
-	TimeoutMs     int64  `json:"timeout-ms"`
+	Identity      IdentityAssertion `json:"identity"`
+	GroupName     string            `json:"group-name,omitempty"`
+	ProxyName     string            `json:"proxy-name"`
+	DownloadURL   string            `json:"download-url"`
+	UploadURL     string            `json:"upload-url,omitempty"`
+	DownloadBytes int64             `json:"download-bytes"`
+	UploadBytes   int64             `json:"upload-bytes,omitempty"`
+	TimeoutMs     int64             `json:"timeout-ms"`
 }
 
 // BandwidthTestSnapshot is the JSON payload returned to ArkTS on start/query.
@@ -108,7 +110,12 @@ func (m *bandwidthMeter) add(n int64, now time.Time) {
 	if drop > 0 {
 		m.samples = append(m.samples[:0], m.samples[drop:]...)
 	}
-	m.samples = append(m.samples, bandwidthSample{at: now, bytes: m.bytes})
+	// Aggregate tight read loops to bound the sliding window on fast links.
+	if i := len(m.samples) - 1; i > 0 && now.Sub(m.samples[i-1].at) < 25*time.Millisecond {
+		m.samples[i] = bandwidthSample{at: now, bytes: m.bytes}
+	} else {
+		m.samples = append(m.samples, bandwidthSample{at: now, bytes: m.bytes})
+	}
 }
 
 func (m *bandwidthMeter) finish(now time.Time) {
@@ -164,7 +171,16 @@ func (m *bandwidthMeter) currentMbps(now time.Time) float64 {
 	if len(m.samples) >= 2 {
 		last := m.samples[len(m.samples)-1]
 		anchor := m.samples[0]
-		span := last.at.Sub(anchor.at)
+		if now.Sub(last.at) >= bandwidthWindowDuration {
+			return 0
+		}
+		for _, sample := range m.samples[1 : len(m.samples)-1] {
+			if !sample.at.Before(now.Add(-bandwidthWindowDuration)) {
+				anchor = sample
+				break
+			}
+		}
+		span := now.Sub(anchor.at)
 		if span >= bandwidthMinWindowSpan {
 			delta := last.bytes - anchor.bytes
 			if delta > 0 {
@@ -195,9 +211,7 @@ func validateBandwidthURL(raw string) (*url.URL, error) {
 
 func normalizeBandwidthParams(params BandwidthTestParams) (BandwidthTestParams, *url.URL, *url.URL, string) {
 	out := params
-	out.GroupName = strings.TrimSpace(out.GroupName)
-	out.ProxyName = strings.TrimSpace(out.ProxyName)
-	if out.ProxyName == "" {
+	if strings.TrimSpace(out.ProxyName) == "" {
 		return out, nil, nil, "invalid"
 	}
 	if strings.TrimSpace(out.DownloadURL) == "" {
@@ -217,6 +231,12 @@ func normalizeBandwidthParams(params BandwidthTestParams) (BandwidthTestParams, 
 	}
 	if out.DownloadBytes > maxBandwidthDownloadBytes {
 		out.DownloadBytes = maxBandwidthDownloadBytes
+	}
+	if dlURL.Hostname() == "speed.cloudflare.com" && dlURL.Path == "/__down" {
+		q := dlURL.Query()
+		q.Set("bytes", fmt.Sprint(out.DownloadBytes))
+		dlURL.RawQuery = q.Encode()
+		out.DownloadURL = dlURL.String()
 	}
 
 	var ulURL *url.URL
@@ -277,27 +297,21 @@ func urlToTargetMetadata(parsed *url.URL) (C.Metadata, error) {
 	return meta, nil
 }
 
-// validateProxiedBandwidthTarget enforces that bandwidth test traffic always
-// exits through a real proxy adapter and never silently runs over DIRECT or REJECT.
-func validateProxiedBandwidthTarget(proxy C.Proxy, meta *C.Metadata) string {
-	if proxy == nil {
-		return "missing"
+// Pin one concrete adapter. Dialing the group after checking Unwrap could
+// select a different exit (including DIRECT) on the next round-robin turn.
+func bandwidthExit(cur C.Proxy, meta *C.Metadata) (C.Proxy, string) {
+	for depth := 0; depth < 16 && cur != nil; depth++ {
+		if isNonProxyAdapterType(cur.Type()) || cur.Type() == C.Relay {
+			return nil, "direct_not_allowed"
+		}
+		switch cur.Type() {
+		case C.Selector, C.Fallback, C.URLTest, C.LoadBalance:
+			cur = cur.Unwrap(meta, false)
+		default:
+			return cur, ""
+		}
 	}
-	cur := proxy
-	for depth := 0; depth < 16; depth++ {
-		if cur == nil {
-			return "missing"
-		}
-		if isNonProxyAdapterType(cur.Type()) {
-			return "direct_not_allowed"
-		}
-		next := cur.Unwrap(meta, false)
-		if next == nil || next == cur {
-			return ""
-		}
-		cur = next
-	}
-	return "invalid"
+	return nil, "invalid"
 }
 
 type bandwidthTask struct {
@@ -364,11 +378,11 @@ func (t *bandwidthTask) markTerminal(state string, failure string, now time.Time
 }
 
 type bandwidthTaskManager struct {
-	mu      sync.Mutex
-	seq     uint64
-	order   []string
-	tasks   map[string]*bandwidthTask
-	active  map[string]*bandwidthTask
+	mu     sync.Mutex
+	seq    uint64
+	order  []string
+	tasks  map[string]*bandwidthTask
+	active map[string]*bandwidthTask
 }
 
 func newBandwidthTaskManager() *bandwidthTaskManager {
@@ -379,6 +393,33 @@ func newBandwidthTaskManager() *bandwidthTaskManager {
 }
 
 var defaultBandwidthManager = newBandwidthTaskManager()
+
+func handleBandwidth(action, data string) string {
+	m := defaultBandwidthManager
+	switch action {
+	case "start":
+		var params BandwidthTestParams
+		if json.Unmarshal([]byte(data), &params) == nil {
+			if !applyLock.TryLock() {
+				return encodeBandwidthSnapshot(bandwidthFailureSnapshot("", "", "error", "busy"))
+			}
+			defer applyLock.Unlock()
+			id := params.Identity
+			if activeRuntimeIdentity.validate(id.RuntimeToken, id.ProfileID, id.ConfigVersion, id.ConfigRevision) != nil {
+				return encodeBandwidthSnapshot(bandwidthFailureSnapshot("", "", "cancelled", "cancelled"))
+			}
+			return encodeBandwidthSnapshot(m.Start(tunnel.Proxies(), tunnel.Providers(), params))
+		}
+	case "cancel":
+		if strings.TrimSpace(data) != "" {
+			m.Cancel(data)
+		}
+		return encodeBandwidthSnapshot(m.Query(data))
+	case "query":
+		return encodeBandwidthSnapshot(m.Query(data))
+	}
+	return encodeBandwidthSnapshot(bandwidthFailureSnapshot("", "", "error", "invalid"))
+}
 
 func encodeBandwidthSnapshot(snap BandwidthTestSnapshot) string {
 	raw, err := json.Marshal(snap)
@@ -416,7 +457,8 @@ func (m *bandwidthTaskManager) Start(
 	if err != nil {
 		return bandwidthFailureSnapshot(normalized.ProxyName, normalized.GroupName, "error", "invalid")
 	}
-	if reason := validateProxiedBandwidthTarget(proxy, &dlMeta); reason != "" {
+	proxy, reason := bandwidthExit(proxy, &dlMeta)
+	if reason != "" {
 		return bandwidthFailureSnapshot(normalized.ProxyName, normalized.GroupName, "error", reason)
 	}
 
@@ -424,6 +466,11 @@ func (m *bandwidthTaskManager) Start(
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m.mu.Lock()
+	if len(m.active) > 0 {
+		m.mu.Unlock()
+		cancel()
+		return bandwidthFailureSnapshot(normalized.ProxyName, normalized.GroupName, "error", "busy")
+	}
 	m.seq++
 	id := fmt.Sprintf("bw-%d", m.seq)
 	task := &bandwidthTask{
@@ -512,9 +559,6 @@ func buildProxiedBandwidthClient(proxy C.Proxy) (*http.Client, error) {
 				return nil, err
 			}
 			meta.NetWork = C.TCP
-			if reason := validateProxiedBandwidthTarget(proxy, &meta); reason != "" {
-				return nil, errors.New(reason)
-			}
 			return proxy.DialContext(ctx, &meta)
 		},
 		DisableCompression:    true,
@@ -526,6 +570,9 @@ func buildProxiedBandwidthClient(proxy C.Proxy) (*http.Client, error) {
 	return &http.Client{
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if via[0].Method != http.MethodGet {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= bandwidthMaxRedirects {
 				return fmt.Errorf("too many redirects")
 			}
@@ -677,6 +724,10 @@ func runDownloadPhase(
 	}
 
 	task.mu.Lock()
+	if task.state != "running" {
+		task.mu.Unlock()
+		return context.Canceled
+	}
 	task.phase = "download"
 	if resp.ContentLength > 0 && resp.ContentLength < targetBytes {
 		task.downloadTargetBytes = resp.ContentLength
@@ -699,7 +750,9 @@ func runDownloadPhase(
 			total += int64(n)
 			now := time.Now()
 			task.mu.Lock()
-			task.download.add(int64(n), now)
+			if task.state == "running" {
+				task.download.add(int64(n), now)
+			}
 			task.mu.Unlock()
 		}
 		if readErr == io.EOF {
@@ -737,6 +790,10 @@ func runUploadPhase(
 	defer cancel()
 
 	task.mu.Lock()
+	if task.state != "running" {
+		task.mu.Unlock()
+		return context.Canceled
+	}
 	task.phase = "upload"
 	task.mu.Unlock()
 
@@ -745,12 +802,16 @@ func runUploadPhase(
 		remaining: targetBytes,
 		onStart: func(now time.Time) {
 			task.mu.Lock()
-			task.upload.start(now)
+			if task.state == "running" {
+				task.upload.start(now)
+			}
 			task.mu.Unlock()
 		},
 		onBytes: func(n int64, now time.Time) {
 			task.mu.Lock()
-			task.upload.add(n, now)
+			if task.state == "running" {
+				task.upload.add(n, now)
+			}
 			task.mu.Unlock()
 		},
 	}
@@ -771,7 +832,7 @@ func runUploadPhase(
 		}
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -780,6 +841,10 @@ func runUploadPhase(
 
 	now := time.Now()
 	task.mu.Lock()
+	if task.upload.bytes != targetBytes || err != nil {
+		task.mu.Unlock()
+		return io.ErrUnexpectedEOF
+	}
 	task.upload.finish(now)
 	task.mu.Unlock()
 	return nil

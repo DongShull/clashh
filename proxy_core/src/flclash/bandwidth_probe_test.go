@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net"
@@ -145,6 +146,10 @@ func TestBandwidthProbeDownloadUploadAndCancelThroughProxy(t *testing.T) {
 			n, _ := io.Copy(io.Discard, r.Body)
 			uploadedBytes.Add(n)
 			w.WriteHeader(http.StatusOK)
+		case "/missing":
+			// Read the POST before replying so an early socket close cannot race the 404.
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNotFound)
 		case "/slow":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(make([]byte, 4096))
@@ -187,12 +192,15 @@ func TestBandwidthProbeDownloadUploadAndCancelThroughProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selectorWithDirect := adapter.NewProxy(outboundgroup.NewSelector(&outboundgroup.GroupCommonOption{
-		Name: "DirectGroup",
-	}, []P.ProxyProvider{newStaticProvider("p1", []C.Proxy{directProxy, socksProxy})}))
-	selectorWithProxy := adapter.NewProxy(outboundgroup.NewSelector(&outboundgroup.GroupCommonOption{
-		Name: "ProxyGroup",
-	}, []P.ProxyProvider{newStaticProvider("p2", []C.Proxy{socksProxy, directProxy})}))
+	selector := func(name string, members ...C.Proxy) C.Proxy {
+		g, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: name}, outboundgroup.SelectorOption{}, rejectProxy, []P.ProxyProvider{&stubProxyProvider{name: name, proxies: members}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adapter.NewProxy(g)
+	}
+	selectorWithDirect := selector("DirectGroup", directProxy, socksProxy)
+	selectorWithProxy := selector("ProxyGroup", socksProxy, directProxy)
 
 	proxies := map[string]C.Proxy{
 		"HK-01":       socksProxy,
@@ -303,6 +311,9 @@ func TestBandwidthProbeDownloadUploadAndCancelThroughProxy(t *testing.T) {
 			DownloadBytes: 1024 * 1024,
 			TimeoutMs:     15000,
 		})
+		if other := mgr.Start(proxies, providers, BandwidthTestParams{ProxyName: "HK-01", DownloadURL: server.URL + "/down"}); other.Failure != "busy" {
+			t.Fatalf("second probe started: %+v", other)
+		}
 		time.Sleep(80 * time.Millisecond)
 		if ok := mgr.Cancel(startSnap.TaskID); !ok {
 			t.Fatalf("expected Cancel to return true")
@@ -310,6 +321,15 @@ func TestBandwidthProbeDownloadUploadAndCancelThroughProxy(t *testing.T) {
 		after := mgr.Query(startSnap.TaskID)
 		if after.State != "cancelled" || after.Failure != "cancelled" {
 			t.Fatalf("expected cancelled snapshot, got %+v", after)
+		}
+	})
+
+	t.Run("failed upload preserves download result", func(t *testing.T) {
+		mgr := newBandwidthTaskManager()
+		snap := mgr.Start(proxies, providers, BandwidthTestParams{ProxyName: "HK-01", DownloadURL: server.URL + "/down", DownloadBytes: 256 * 1024, UploadURL: server.URL + "/missing", UploadBytes: 128 * 1024})
+		final := waitForBandwidthDone(t, mgr, snap.TaskID, 8*time.Second)
+		if final.State != "error" || final.Failure != "http" || final.DownloadAvgMbps <= 0 || final.DownloadBytes != 256*1024 {
+			t.Fatalf("unexpected partial result: %+v", final)
 		}
 	})
 
@@ -347,5 +367,61 @@ func TestBandwidthMeterWindowAndRateMath(t *testing.T) {
 	m.finish(t0.Add(1500 * time.Millisecond))
 	if avg := m.avgMbps(t0.Add(2 * time.Second)); avg != 20.0 {
 		t.Fatalf("expected final 20.0 Mbps, got %v", avg)
+	}
+}
+
+func TestBandwidthLimitsAndWindow(t *testing.T) {
+	params, down, up, reason := normalizeBandwidthParams(BandwidthTestParams{ProxyName: "test", DownloadBytes: 200 << 20, TimeoutMs: 120000})
+	if reason != "" || down.Query().Get("bytes") != "104857600" || params.DownloadBytes != 100<<20 || up != nil || params.TimeoutMs != 60000 {
+		t.Fatalf("wrong limits: %+v", params)
+	}
+	var m bandwidthMeter
+	start := time.Unix(2000, 0)
+	m.start(start)
+	for i := 1; i <= 50000; i++ {
+		m.add(100, start.Add(time.Duration(i)*time.Microsecond))
+	}
+	if len(m.samples) > 5 || m.currentMbps(start.Add(time.Second)) != 0 {
+		t.Fatalf("stalled meter: %+v", m)
+	}
+}
+
+func TestBandwidthPinsSelectedExit(t *testing.T) {
+	leaf, err := adapter.ParseProxy(map[string]any{"name": "A", "type": "socks5", "server": "127.0.0.1", "port": 1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := adapter.ParseProxy(map[string]any{"name": "DIRECT", "type": "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: "G"}, outboundgroup.SelectorOption{}, direct, []P.ProxyProvider{&stubProxyProvider{name: "p", proxies: []C.Proxy{leaf, direct}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := adapter.NewProxy(sel)
+	exit, reason := bandwidthExit(group, &C.Metadata{})
+	if err := sel.Set("DIRECT"); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "" || exit != leaf {
+		t.Fatalf("unexpected exit: %v %s", exit, reason)
+	}
+	if _, reason := bandwidthExit(group, &C.Metadata{}); reason != "direct_not_allowed" {
+		t.Fatal(reason)
+	}
+}
+
+func TestBandwidthRPCRejectsUnboundRequest(t *testing.T) {
+	for _, tc := range []struct{ action, data, failure string }{
+		{"start", `{"proxy-name":"A"}`, "cancelled"},
+		{"start", "{", "invalid"},
+		{"query", "unknown", "missing"},
+		{"cancel", "", "missing"},
+	} {
+		var snap BandwidthTestSnapshot
+		if err := json.Unmarshal([]byte(handleBandwidth(tc.action, tc.data)), &snap); err != nil || snap.Failure != tc.failure || snap.State == "running" {
+			t.Fatalf("action %s got %+v, %v", tc.action, snap, err)
+		}
 	}
 }
