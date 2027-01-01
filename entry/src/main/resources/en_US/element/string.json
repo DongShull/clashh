@@ -1701,6 +1701,22 @@
       "value": "DNS Settings"
     },
     {
+      "name": "settings_item_ipv6",
+      "value": "IPv6 dual stack (beta)"
+    },
+    {
+      "name": "settings_ipv6_on",
+      "value": "On"
+    },
+    {
+      "name": "settings_ipv6_reconnect_required",
+      "value": "Disconnect the VPN before changing IPv6, then reconnect."
+    },
+    {
+      "name": "settings_ipv6_unavailable",
+      "value": "The core does not support IPv6 dual stack."
+    },
+    {
       "name": "settings_item_domestic",
       "value": "Domestic Direct Rules"
     },

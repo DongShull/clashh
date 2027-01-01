@@ -25,21 +25,59 @@ export function defaultTunConfig(): Record<string, Object> {
   return tun;
 }
 
+/** IPv6 TUN 虚拟地址前缀（与 Go 内核 state.DefaultIpv6Address 一致） */
+export const DEFAULT_TUN_IPV6_CIDR = 'fdfe:dcba:9876::1/126';
+/** IPv6 Fake-IP 默认网段（ULA，供 mihomo fake-ip 模式解析 AAAA） */
+export const DEFAULT_FAKE_IP_RANGE6 = 'fc00::/18';
+
 /** DNS 默认参数。仅在配置自身没有 dns 段时使用。 */
-export function defaultDnsConfig(): Record<string, Object> {
+export function defaultDnsConfig(enableIpv6: boolean = false): Record<string, Object> {
   const dns: Record<string, Object> = {};
   dns['enable'] = true;
   // TUN 的 53 端口由内核在进程内劫持，不需要额外的 DNS 监听端口。
   dns['listen'] = '';
-  dns['ipv6'] = false;
+  dns['ipv6'] = enableIpv6;
   dns['enhanced-mode'] = 'fake-ip';
   dns['fake-ip-range'] = '198.18.0.1/16';
+  if (enableIpv6) {
+    dns['fake-ip-range6'] = DEFAULT_FAKE_IP_RANGE6;
+  }
   dns['fake-ip-filter'] = ['*.lan', '*.local', '+.msftconnecttest.com', '+.msftncsi.com'];
   dns['default-nameserver'] = ['223.5.5.5', '119.29.29.29'];
   dns['nameserver'] = ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'];
   // 节点域名必须用直连 DNS 解析，否则解析请求会绕回隧道自身。
   dns['proxy-server-nameserver'] = ['https://doh.pub/dns-query', '223.5.5.5'];
   return dns;
+}
+
+/**
+ * 按用户设置统一收口内核与 DNS/TUN 的 IPv6 行为：
+ * - 关闭时（默认）：显式关闭顶层 ipv6 与 dns.ipv6 并清除 fake-ip-range6 / tun.inet6-address，
+ *   让 mihomo 对 AAAA 查询返回空应答，避免双栈网络下通过域名解析触发 IPv6 绕过分流泄漏；
+ * - 开启时：启用顶层 ipv6 与 dns.ipv6，在 fake-ip 模式下自动补全 fake-ip-range6（保留订阅自定义值），
+ *   并下发与系统 VPN 网卡一致的 tun.inet6-address。
+ */
+export function applyIpv6Config(rawConfig: Record<string, Object | undefined>, enableIpv6: boolean): void {
+  rawConfig['ipv6'] = enableIpv6;
+  const tunValue = rawConfig['tun'];
+  if (tunValue !== undefined && tunValue !== null && typeof tunValue === 'object' && !Array.isArray(tunValue)) {
+    const tun = tunValue as Record<string, Object | undefined>;
+    tun['inet6-address'] = enableIpv6 ? [DEFAULT_TUN_IPV6_CIDR] : undefined;
+  }
+  const dnsValue = rawConfig['dns'];
+  if (dnsValue !== undefined && dnsValue !== null && typeof dnsValue === 'object' && !Array.isArray(dnsValue)) {
+    const dns = dnsValue as Record<string, Object | undefined>;
+    dns['ipv6'] = enableIpv6;
+    if (enableIpv6) {
+      const enhancedMode = String(dns['enhanced-mode'] ?? '').trim().toLowerCase();
+      const existingRange6 = typeof dns['fake-ip-range6'] === 'string' ? (dns['fake-ip-range6'] as string).trim() : '';
+      if (enhancedMode === 'fake-ip' && existingRange6.length === 0) {
+        dns['fake-ip-range6'] = DEFAULT_FAKE_IP_RANGE6;
+      }
+    } else {
+      dns['fake-ip-range6'] = undefined;
+    }
+  }
 }
 
 /**

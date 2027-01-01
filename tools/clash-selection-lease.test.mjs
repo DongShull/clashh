@@ -307,8 +307,8 @@ test('module-level switch epoch is shared across repository instances and reject
   assert.equal(Object.prototype.hasOwnProperty.call(f.store, 'proxySelected'), false);
 });
 
-const OLD_SETTINGS = { mixedPort: 7890, dns: '', mode: 'rule', domesticDirect: true, mtu: 1400 };
-const NEXT_SETTINGS = { mixedPort: 8890, dns: '1.1.1.1', mode: 'global', domesticDirect: false, mtu: 1400 };
+const OLD_SETTINGS = { mixedPort: 7890, dns: '', mode: 'rule', domesticDirect: true, mtu: 1400, ipv6: false };
+const NEXT_SETTINGS = { mixedPort: 8890, dns: '1.1.1.1', mode: 'global', domesticDirect: false, mtu: 1400, ipv6: false };
 const persisted = (settings) => { const { mtu, ...rest } = settings; return { ...rest, desktopMtu: mtu }; };
 
 function desktopFixture(options = {}) {

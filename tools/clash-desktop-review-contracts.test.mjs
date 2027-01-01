@@ -6,8 +6,8 @@ const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
 const ets = path => read('entry/src/main/ets/' + path);
 const plain = source => stripTypeScriptTypes(source.replace(/^import[\s\S]*?;\n/gm, '').replace(/\bexport /g, ''));
-const old = { mixedPort:7890, dns:'', mode:'rule', domesticDirect:true, mtu:1400 };
-const next = { mixedPort:8890, dns:'1.1.1.1', mode:'global', domesticDirect:false, mtu:1400 };
+const old = { mixedPort:7890, dns:'', mode:'rule', domesticDirect:true, mtu:1400, ipv6:false };
+const next = { mixedPort:8890, dns:'1.1.1.1', mode:'global', domesticDirect:false, mtu:1400, ipv6:false };
 function persisted(settings){const {mtu,...rest}=settings;return {...rest,desktopMtu:mtu}}
 
 function coreHarness({rejectRead=false, rejectFirst=false, failRollback=false}={}) {
@@ -141,4 +141,12 @@ test('MTU change while TUN is running must not apply or write until disconnected
   await h.c.applyDesktopSettings({...next,mtu:1450},false);
   assert.equal(h.map.desktopMtu,1450);
   assert.equal(h.requests.length,0);
+});
+
+test('active TUN rejects IPv6 changes before persistence or core reload', async () => {
+  const h = coreHarness();
+  await assert.rejects(h.c.applyDesktopSettings({ ...next, ipv6: true }, true), /IPV6_RECONNECT_REQUIRED/);
+  assert.equal(h.writes(), 0);
+  assert.deepEqual(h.requests, []);
+  assert.equal(h.c.snapshot.phase, 'connected');
 });

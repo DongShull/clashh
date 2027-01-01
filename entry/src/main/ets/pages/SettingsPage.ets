@@ -15,7 +15,7 @@ import { promptAction, window, uiMaterial } from '@kit.ArkUI';
 import { ClashClient, ClashClientState, I18n, RpcMethod } from 'proxy_core';
 import { acquireProfileLeaseWait, releaseProfileLease } from '../service/ProfileOperationLease';
 
-type SettingAction = 'language' | 'theme' | 'dns' | 'port' | 'domestic';
+type SettingAction = 'language' | 'theme' | 'dns' | 'port' | 'domestic' | 'ipv6';
 
 interface SettingsEditorArgs {
   title: string;
@@ -93,6 +93,8 @@ const SETTINGS_COPY_KEYS: string[] = [
   'ip_auto_hint',
   'settings_item_dns',
   'settings_item_port',
+  'settings_item_ipv6',
+  'settings_ipv6_on',
   'settings_item_domestic',
   'settings_language_zh',
   'settings_follow_system',
@@ -132,6 +134,8 @@ export struct SettingsPage {
   @State theme: string = 'auto';
   @State customDns: string = '';
   @State mixedPort: string = '7890';
+  @State ipv6: boolean = false;
+  private savingIpv6: boolean = false;
   @State domesticDirect: boolean = true;
   @State runtimeMode: string = '';
   @State dnsInput: string = '';
@@ -167,6 +171,7 @@ export struct SettingsPage {
       this.theme = String(await this.store.get(KEY_THEME, 'auto'));
       this.customDns = String(await this.store.get(KEY_DNS, ''));
       this.mixedPort = String(await this.store.get(KEY_PORT, '7890'));
+      this.ipv6 = (await this.store.get('ipv6', false)) === true;
       this.domesticDirect = Boolean(await this.store.get(KEY_DOMESTIC_DIRECT, true));
       this.runtimeMode = String(await this.store.get(KEY_MODE, '')).trim().toLowerCase();
       this.applyTheme(this.theme);
@@ -234,6 +239,7 @@ export struct SettingsPage {
     switch (action) {
       case 'dns': this.openDnsEditor(); break;
       case 'port': this.openPortEditor(); break;
+      case 'ipv6': this.toggleIpv6(); break;
       case 'domestic': this.toggleDomesticDirect(); break;
     }
   }
@@ -473,6 +479,37 @@ export struct SettingsPage {
     this.closeEditorWhenReady = false;
   }
 
+  private async toggleIpv6(): Promise<void> {
+    if (this.savingIpv6) return;
+    this.savingIpv6 = true;
+    try {
+      // An offline preview also keeps the RPC socket connected.
+      const state = this.client.getState();
+      if (state === ClashClientState.Connecting) {
+        this.toast(this.pageText('settings_ipv6_reconnect_required'));
+        return;
+      }
+      if (state === ClashClientState.Connected) {
+        const raw = await this.client.request(RpcMethod.QueryTunnelState, ['core-only'], 5000);
+        const tunnel = JSON.parse(raw) as Record<string, Object>;
+        if (tunnel['running'] !== false || tunnel['localRunning'] !== false) {
+          this.toast(this.pageText('settings_ipv6_reconnect_required'));
+          return;
+        }
+      }
+      const next = !this.ipv6;
+      if (await this.saveKey('ipv6', next)) {
+        this.ipv6 = next;
+      } else {
+        this.toast(I18n.t('settings_apply_failed', this.pageText('settings_item_ipv6')));
+      }
+    } catch (_) {
+      this.toast(this.pageText('settings_ipv6_reconnect_required'));
+    } finally {
+      this.savingIpv6 = false;
+    }
+  }
+
   /** 规则模式下开启/关闭国内直连；连接中通过 SetOptionState 重载配置。 */
   async toggleDomesticDirect(): Promise<void> {
     if (this.togglingDomestic) return;
@@ -613,6 +650,7 @@ export struct SettingsPage {
         return this.customDns === '' ? this.pageText('settings_default') : this.customDns;
       case 'port':
         return this.mixedPort;
+      case 'ipv6': return this.pageText(this.ipv6 ? 'settings_ipv6_on' : 'settings_off');
       case 'domestic':
         if (!this.domesticDirect) return this.pageText('settings_off');
         return this.runtimeMode === 'global' || this.runtimeMode === 'direct' ?
@@ -653,6 +691,8 @@ export struct SettingsPage {
                 this.SettingRow($r('sys.symbol.wifi_router_fill'), 'settings_item_dns', 'dns')
                 Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.connection'), 'settings_item_port', 'port')
+                Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
+                this.SettingRow($r('sys.symbol.connection'), 'settings_item_ipv6', 'ipv6')
                 Divider().color($r('sys.color.comp_divider')).margin({ left: 16, right: 16 })
                 this.SettingRow($r('sys.symbol.network_acceleration'), 'settings_item_domestic', 'domestic')
               }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(12).clip(true)

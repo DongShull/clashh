@@ -13,7 +13,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sanitizeSubscriptionConfig } from '../utils/ConfigSanitizer';
 import { parseProfileCached } from '../service/ProfileCache';
 import {
-  defaultDnsConfig, defaultTunConfig, normalizeSnifferConfig, withDefaults
+  applyIpv6Config, defaultDnsConfig, defaultTunConfig, normalizeSnifferConfig, withDefaults
 } from '../utils/ConfigDefaults';
 import { VpnMutationQueue } from '../service/VpnMutationQueue';
 import {
@@ -68,6 +68,7 @@ const updateExternalProvider: ((name: string) => Promise<string>) | undefined = 
 const updateExternalProviderWithIdentity: ((name: string, identity?: string) => Promise<string>) | undefined = Native.updateExternalProvider;
 const getRuntimeIdentity: (() => string) | undefined = Native.getRuntimeIdentity;
 const getVpnOptions: () => string = Native.getVpnOptions;
+const setNativeState: ((params: string) => void) | undefined = Native.setState;
 const getVersion: () => string = Native.getVersion;
 const getMemory: () => Promise<string> = Native.getMemory;
 const getRequestList: () => string = Native.getRequestList;
@@ -157,7 +158,7 @@ interface LocalProxyStateResponse {
 
 /** 影响配置内容的运行参数签名：只包含 loadProfile 会合并进配置的字段。 */
 function optionsSignature(state: OptionState): string {
-  return JSON.stringify([state.mode ?? '', state.mixedPort ?? 0, state.domesticDirect !== false, state.mtu ?? 1400]);
+  return JSON.stringify([state.mode ?? '', state.mixedPort ?? 0, state.domesticDirect !== false, state.mtu ?? 1400, state.ipv6 === true]);
 }
 
 /** QueryProxyGroup 响应：ClashBox 内核返回裸代理表，这里包装出真实模式。 */
@@ -188,6 +189,8 @@ interface OptionState {
   domesticDirect?: boolean;
   /** 仅电脑端；VPN 网卡与内核保持一致，运行时不得热修改。 */
   mtu?: number;
+  /** 是否启用 IPv6（TUN 双栈路由 + 内核/DNS AAAA 与 Fake-IPv6）；undefined 视为关闭。 */
+  ipv6?: boolean;
 }
 
 interface ConfigExtendedParams {
@@ -290,6 +293,9 @@ function localizeCoreError(message: string): string {
   }
   if (text === 'RPC 响应过大') {
     return I18n.t('core_error_rpc_response_too_large');
+  }
+  if (text === 'IPV6_RECONNECT_REQUIRED') {
+    return I18n.t('settings_ipv6_reconnect_required');
   }
   return message;
 }
@@ -969,7 +975,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
           currentIdentity.runtimeToken.length > 0 || this.loadedProfileId.length > 0;
         const modifiesConfigSemantics = options.mode !== undefined ||
           options.mixedPort !== undefined || options.domesticDirect !== undefined ||
-          options.mtu !== undefined;
+          options.mtu !== undefined || options.ipv6 !== undefined;
         const shouldReload = !skipReload && this.coreInitialized &&
           this.loadedProfileId.length > 0 && modifiesConfigSemantics;
         let verifiedIdentity: RuntimeIdentityData | null = null;
@@ -982,6 +988,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
           throw new Error('CONFIG_IDENTITY_MISMATCH');
         }
         if (this.running && deviceInfo.deviceType === '2in1' && options.mtu !== undefined && options.mtu !== (this.optionState.mtu ?? 1400)) throw new Error('DESKTOP_MTU_RECONNECT_REQUIRED');
+        if (this.running && options.ipv6 !== undefined && options.ipv6 !== (this.optionState.ipv6 === true)) throw new Error('IPV6_RECONNECT_REQUIRED');
         const previousState = this.optionState;
         const nextState: OptionState = {
           mode: options.mode ?? this.optionState.mode,
@@ -990,6 +997,8 @@ export class ClashVpnServiceImpl extends ClashVpnService {
           domesticDirect: options.domesticDirect ?? this.optionState.domesticDirect,
           mtu: deviceInfo.deviceType === '2in1' ? (options.mtu ?? this.optionState.mtu) : undefined
         };
+        const nextIpv6 = options.ipv6 ?? this.optionState.ipv6;
+        if (nextIpv6 !== undefined) nextState.ipv6 = nextIpv6;
         let stateApplied = false;
         try {
           let inheritedGlobalExit = '';
@@ -1226,6 +1235,12 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     }
     let tunFd: number = -1;
     try {
+      // Set both values explicitly on reconnect. Never start a dual-stack VPN with an IPv4-only native bridge.
+      if (typeof setNativeState === 'function') {
+        setNativeState(JSON.stringify({ ipv6: this.optionState.ipv6 === true }));
+      } else if (this.optionState.ipv6 === true) {
+        throw new Error(I18n.t('settings_ipv6_unavailable'));
+      }
       tunFd = await this.getTunFd();
     } catch (error) {
       pauseSocketProtection(false);
@@ -1395,6 +1410,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private validateDesktopOptions(options: OptionState): void {
+    if (options.ipv6 !== undefined && typeof options.ipv6 !== 'boolean') throw new Error('DESKTOP_PREVIEW_OPTIONS_INVALID');
     if (deviceInfo.deviceType !== '2in1') return;
     if (options.mtu !== undefined && (!Number.isInteger(options.mtu) || options.mtu < 1280 || options.mtu > 1500)) throw new Error('DESKTOP_MTU_RANGE');
     if (options.mixedPort !== undefined && (!Number.isInteger(options.mixedPort) || options.mixedPort < 1024 || options.mixedPort > 65535)) throw new Error('PORT_RANGE');
@@ -1402,7 +1418,7 @@ export class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   protected buildVpnConfig(): vpnExtension.VpnConfig {
-    const config = super.buildVpnConfig();
+    const config = super.buildVpnConfig(this.optionState.ipv6 === true);
     if (deviceInfo.deviceType === '2in1') config.mtu = this.optionState.mtu ?? 1400;
     return config;
   }
@@ -1519,13 +1535,14 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     // 鸿蒙 VPN 扩展进程里的系统解析不可靠，而 TUN 又把 53 端口整个劫持给内核，
     // 结果是所有节点域名都解析不出来 —— 表现为整页节点全部超时。
     // 因此这类“关掉的 dns 段”等同于没有，直接换成默认 DNS。
+    const ipv6Enabled: boolean = options.ipv6 === true;
     const hasOwnDns = this.hasUsableDns(rawConfig['dns']);
     if (hasOwnDns) {
       // 自带 DNS 时尊重配置，但仍要保证 proxy-server-nameserver 存在：
       // 节点域名若走代理 DNS，解析请求会绕回隧道自身。
       rawConfig['dns'] = this.ensureProxyServerNameserver(rawConfig['dns']);
     } else {
-      rawConfig['dns'] = defaultDnsConfig();
+      rawConfig['dns'] = defaultDnsConfig(ipv6Enabled);
     }
     console.info(TAG, hasOwnDns
       ? '沿用配置自带 DNS，并补全 proxy-server-nameserver'
@@ -1537,6 +1554,8 @@ export class ClashVpnServiceImpl extends ClashVpnService {
     if (dnsConfig !== undefined) {
       dnsConfig['listen'] = '';
     }
+    // 统一按用户开关收口内核 ipv6、dns.ipv6、fake-ip-range6 与 tun.inet6-address。
+    applyIpv6Config(rawConfig, ipv6Enabled);
 
     // 国内直连规则只在规则模式生效，开启后优先于宽泛国内分类规则。
     if (appliedMode === 'rule' && options.domesticDirect !== false) {

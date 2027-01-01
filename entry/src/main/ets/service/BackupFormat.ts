@@ -52,6 +52,8 @@ export interface BackupSettings {
   domesticDirect: boolean;
   /** 可选 PC 专属字段，旧版 v1 忽略；不改变手机参数。 */
   desktopMtu?: number;
+  /** 可选 IPv6 开关字段，旧版 v1 忽略。 */
+  ipv6?: boolean;
 }
 
 export function validBackupSettings(settings: BackupSettings | null | undefined): boolean {
@@ -63,7 +65,8 @@ export function validBackupSettings(settings: BackupSettings | null | undefined)
     Number.isInteger(port) && port >= 1024 && port <= 65535 &&
     ['', 'rule', 'global', 'direct'].includes(settings.mode) &&
     typeof settings.domesticDirect === 'boolean' &&
-    (settings.desktopMtu === undefined || (Number.isInteger(settings.desktopMtu) && settings.desktopMtu >= 1280 && settings.desktopMtu <= 1500));
+    (settings.desktopMtu === undefined || (Number.isInteger(settings.desktopMtu) && settings.desktopMtu >= 1280 && settings.desktopMtu <= 1500)) &&
+    (settings.ipv6 === undefined || typeof settings.ipv6 === 'boolean');
 }
 
 export function validBackupUid(uid: string): boolean {

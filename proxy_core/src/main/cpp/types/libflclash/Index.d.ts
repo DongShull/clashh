@@ -31,6 +31,9 @@ export const forceGc: () => void;
 /** 获取 VPN 选项 JSON */
 export const getVpnOptions: () => string;
 
+/** 设置内核运行态选项（如 ipv6 / tunIp） */
+export const setState: (params: string) => void;
+
 /** 获取 Go 内存占用 JSON */
 export const getMemory: () => Promise<string>;
 export const getVersion: () => string;

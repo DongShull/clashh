@@ -4,6 +4,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 
 const STORE_NAME = 'clashh_settings';
 const KEY_DOMESTIC_DIRECT = 'domesticDirect';
+const KEY_IPV6 = 'ipv6';
 
 /** 从设置页持久化、在连接时下发给内核的运行参数。 */
 export interface RuntimeCoreSettings {
@@ -15,6 +16,8 @@ export interface RuntimeCoreSettings {
   domesticDirect: boolean;
   /** 仅 PC 读取并下发的虚拟网卡 MTU，手机沿用固定 1400。 */
   mtu?: number;
+  /** 是否启用 IPv6（默认关闭，保护现有 IPv4 连接行为）。 */
+  ipv6?: boolean;
 }
 
 function normalizeMode(value: string): string {
@@ -30,6 +33,7 @@ export async function loadRuntimeSettings(context: common.Context): Promise<Runt
     const dnsValue = await store.get('dns', '');
     const modeValue = await store.get('mode', '');
     const domesticValue = await store.get(KEY_DOMESTIC_DIRECT, true);
+    const ipv6Value = await store.get(KEY_IPV6, false);
     const port = Number(portValue);
     const desktopMtu = deviceInfo.deviceType === '2in1' ? Number(await store.get('desktopMtu', 1400)) : undefined;
     return {
@@ -37,11 +41,12 @@ export async function loadRuntimeSettings(context: common.Context): Promise<Runt
       mixedPort: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 7890,
       dns: String(dnsValue).trim(),
       mode: normalizeMode(String(modeValue)),
-      domesticDirect: Boolean(domesticValue)
+      domesticDirect: Boolean(domesticValue),
+      ipv6: ipv6Value === true
     };
   } catch (error) {
     console.warn('[RuntimeSettings] 读取设置失败: ' + (error as Error).message);
-    return { mixedPort: 7890, dns: '', mode: '', domesticDirect: true };
+    return { mixedPort: 7890, dns: '', mode: '', domesticDirect: true, ipv6: false };
   }
 }
 

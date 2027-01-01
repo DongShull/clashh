@@ -123,6 +123,7 @@ export struct SettingsPage {
   @State private mtuText: string = '1400';
   @State private savedMtu: number = 1400;
   @State private dnsText: string = '';
+  @State private ipv6: boolean = false;
   @State private domesticDirect: boolean = true;
 
   @State private backupBusy: boolean = false;
@@ -309,6 +310,7 @@ export struct SettingsPage {
       this.savedMtu = settings.mtu ?? 1400;
       this.mtuText = String(this.savedMtu);
       this.dnsText = settings.dns;
+      this.ipv6 = settings.ipv6 === true;
       this.domesticDirect = settings.domesticDirect;
     } catch (error) {
       this.netLoadError = this.failureDetail(error);
@@ -362,6 +364,7 @@ export struct SettingsPage {
       return L(this.lang, '端口无效：mixed-port 必须是 1024–65535 的整数。', 'Invalid port: mixed-port must be an integer from 1024 to 65535.');
     }
     if (key === 'MTU_RANGE' || key === 'DESKTOP_MTU_RANGE') return L(this.lang, 'MTU 必须为 1280–1500 的整数。', 'MTU must be an integer between 1280 and 1500.');
+    if (key === 'IPV6_RECONNECT_REQUIRED') return L(this.lang, '请先断开 TUN，修改 IPv6 后重新连接。', 'Disconnect TUN before changing IPv6, then reconnect.');
     if (key === 'DESKTOP_MTU_RECONNECT_REQUIRED') return L(this.lang, '修改 MTU 前请先断开 TUN，保存后重新连接。', 'Disconnect TUN before changing MTU, then save and reconnect.');
     if (key === 'MODE_INVALID') {
       return L(this.lang, '代理模式无效，请重新选择。', 'Invalid proxy mode. Select rule, global, direct or profile default.');
@@ -402,6 +405,7 @@ export struct SettingsPage {
       mixedPort: port,
       mtu: mtu,
       dns: this.dnsText.trim(),
+      ipv6: this.ipv6,
       domesticDirect: this.domesticDirect
     };
     this.netSaving = true;
@@ -603,20 +607,22 @@ export struct SettingsPage {
     const doc = this.preview;
     if (doc === null) return '';
     const mode = doc.settings.mode.length === 0 ? L(this.lang, '沿用配置', 'profile default') : modeLabel(doc.settings.mode, this.lang);
+    const ipv6 = doc.settings.ipv6 === undefined ? '' : ' · IPv6 ' +
+      (doc.settings.ipv6 ? L(this.lang, '开启', 'on') : L(this.lang, '关闭', 'off'));
     const direct = doc.settings.domesticDirect ? L(this.lang, '开启', 'on') : L(this.lang, '关闭', 'off');
     const language = doc.settings.language === 'auto' ? L(this.lang, '跟随系统', 'system') : (doc.settings.language === 'zh-CN' ? L(this.lang, '简体中文', 'Simplified Chinese') : 'English');
     const theme = doc.settings.theme === 'auto' ? L(this.lang, '跟随系统', 'system') : (doc.settings.theme === 'light' ? L(this.lang, '浅色', 'light') : L(this.lang, '深色', 'dark'));
     const dns = doc.settings.dns.length === 0 ? L(this.lang, '留空', 'empty') : doc.settings.dns;
     return L(this.lang,
-      '备份内通用设置（仅替换模式写回）：模式 ' + mode + ' · DNS ' + dns + ' · mixed-port ' + doc.settings.mixedPort.toString() + ' · 国内直连 ' + direct + ' · 通用语言键 ' + language + ' · 通用主题键 ' + theme + (doc.settings.desktopMtu === undefined ? '' : ' · MTU ' + String(doc.settings.desktopMtu)),
-      'Generic settings in backup (written only in Replace mode): mode ' + mode + ' · DNS ' + dns + ' · mixed-port ' + doc.settings.mixedPort.toString() + ' · domestic direct ' + direct + ' · generic language key ' + language + ' · generic theme key ' + theme + (doc.settings.desktopMtu === undefined ? '' : ' · MTU ' + String(doc.settings.desktopMtu)));
+      '备份内通用设置（仅替换模式写回）：模式 ' + mode + ' · DNS ' + dns + ' · mixed-port ' + doc.settings.mixedPort.toString() + ' · 国内直连 ' + direct + ipv6 + ' · 通用语言键 ' + language + ' · 通用主题键 ' + theme + (doc.settings.desktopMtu === undefined ? '' : ' · MTU ' + String(doc.settings.desktopMtu)),
+      'Generic settings in backup (written only in Replace mode): mode ' + mode + ' · DNS ' + dns + ' · mixed-port ' + doc.settings.mixedPort.toString() + ' · domestic direct ' + direct + ipv6 + ' · generic language key ' + language + ' · generic theme key ' + theme + (doc.settings.desktopMtu === undefined ? '' : ' · MTU ' + String(doc.settings.desktopMtu)));
   }
 
   private restoreModeHint(): string {
     if (this.restoreMode === 'replace') {
       return L(this.lang,
-        '替换：覆盖本机配置列表，并仅将备份中的六项通用设置写回通用设置存储（language、theme、dns、mixedPort、mode、domesticDirect），及备份中存在的可选桌面 MTU。当前桌面外观偏好（Shell 独立管理的主题、语言、字号、密度等）不在此次替换范围，通用语言/主题键不会改变当前界面外观。不会自动连接 VPN、启动本地代理，也不会还原或清空流量账本。',
-        'Replace: overwrites the local profile list and writes back only six generic settings from the backup to generic settings storage (language, theme, dns, mixedPort, mode, domesticDirect), plus optional desktop MTU when present. Current desktop appearance preferences (theme, language, font size and density managed separately by the Shell) are out of scope; the generic language/theme keys do not change the current UI appearance. No VPN or local proxy is started or connected, and traffic ledgers are neither restored nor cleared.');
+        '替换：覆盖本机配置列表，并仅将备份中的六项通用设置写回通用设置存储（language、theme、dns、mixedPort、mode、domesticDirect），及备份中存在的可选桌面 MTU 和 IPv6 开关。当前桌面外观偏好（Shell 独立管理的主题、语言、字号、密度等）不在此次替换范围，通用语言/主题键不会改变当前界面外观。不会自动连接 VPN、启动本地代理，也不会还原或清空流量账本。',
+        'Replace: overwrites the local profile list and writes back only six generic settings from the backup to generic settings storage (language, theme, dns, mixedPort, mode, domesticDirect), plus optional desktop MTU and IPv6 settings when present. Current desktop appearance preferences (theme, language, font size and density managed separately by the Shell) are out of scope; the generic language/theme keys do not change the current UI appearance. No VPN or local proxy is started or connected, and traffic ledgers are neither restored nor cleared.');
     }
     return L(this.lang,
       '合并：保留本机现有配置与全部设置，将备份中的配置作为导入项添加并关闭其自动更新；不写入备份里的任何设置键，不覆盖既有设置。不会自动连接 VPN 或启动本地代理，也不会还原流量账本。',
@@ -630,7 +636,7 @@ export struct SettingsPage {
       ? L(this.lang, '确认替换恢复？', 'Replace local data?')
       : L(this.lang, '确认合并恢复？', 'Merge backup profiles?');
     const message = replacing
-      ? L(this.lang, '将用备份替换本机配置列表，并写回备份内六项通用设置及可选桌面 MTU：language、theme、dns、mixedPort、mode、domesticDirect，。网络相关键会立即成为本机已保存值（当前离线，不会触发连接或内核重载）。\n\n当前桌面外观偏好、VPN 意图与流量账本不在此次恢复范围。覆盖不能自动撤销；替换中途失败时服务会尝试写回原设置，若回滚也失败将明确报错且不会显示成功。', 'This replaces the local profile list and writes back only the six generic settings from the backup: language, theme, dns, mixedPort, mode and domesticDirect, plus the optional desktop MTU when present. Network-related keys become saved local values immediately (the app is offline, so no connection or core reload is triggered).\n\nCurrent desktop appearance preferences, VPN intent and traffic ledgers are out of scope. Overwriting cannot be undone automatically; if the replacement fails midway the service tries to write back the original settings, and if rollback also fails it reports an explicit error and never claims success.')
+      ? L(this.lang, '将用备份替换本机配置列表，并写回备份内六项通用设置及可选桌面 MTU 和 IPv6 开关：language、theme、dns、mixedPort、mode、domesticDirect。网络相关键会立即成为本机已保存值（当前离线，不会触发连接或内核重载）。\n\n当前桌面外观偏好、VPN 意图与流量账本不在此次恢复范围。覆盖不能自动撤销；替换中途失败时服务会尝试写回原设置，若回滚也失败将明确报错且不会显示成功。', 'This replaces the local profile list and writes back only the six generic settings from the backup: language, theme, dns, mixedPort, mode and domesticDirect, plus the optional desktop MTU and IPv6 settings when present. Network-related keys become saved local values immediately (the app is offline, so no connection or core reload is triggered).\n\nCurrent desktop appearance preferences, VPN intent and traffic ledgers are out of scope. Overwriting cannot be undone automatically; if the replacement fails midway the service tries to write back the original settings, and if rollback also fails it reports an explicit error and never claims success.')
       : L(this.lang, '保留本机现有配置与全部设置，将备份中的配置作为导入项添加并关闭其自动更新。\n\n不会写入备份里的设置键，不覆盖既有设置；不会自动连接 VPN 或启动本地代理，也不会还原流量账本。', 'Existing local profiles and all settings stay in place. Backup profiles are added as imported entries with auto-update disabled.\n\nNo settings keys from the backup are written and existing settings are not overwritten. No VPN or local proxy is started or connected and traffic ledgers are not restored.');
     this.getUIContext().showAlertDialog({
       title: title,
@@ -1248,6 +1254,21 @@ export struct SettingsPage {
         }.width('100%').alignItems(HorizontalAlign.Start)
         Row({ space: 16 }) {
           Column({ space: 3 }) {
+            Text(L(this.lang, 'IPv6 双栈（实验性）', 'IPv6 dual stack (beta)'))
+              .fontSize(this.fs(14)).fontWeight(FontWeight.Medium).fontColor(this.p().text)
+            Text(L(this.lang, '启用 AAAA 解析和 TUN IPv6 默认路由。请断开后修改。', 'Enables AAAA resolution and the IPv6 default route for TUN. Disconnect before changing.'))
+              .fontSize(this.fs(12)).fontColor(this.p().muted).lineHeight(this.fs(18))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: this.ipv6 })
+            .selectedColor(this.p().accent).switchPointColor(this.p().surface)
+            .enabled(!this.netSaving && !this.isTunConnected() && !this.isLocalConnected())
+            .onChange((value: boolean): void => {
+              this.ipv6 = value;
+              this.clearNetMessages();
+            })
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Row({ space: 16 }) {
+          Column({ space: 3 }) {
             Text(L(this.lang, '国内直连', 'Domestic direct'))
               .fontSize(this.fs(14)).fontWeight(FontWeight.Medium).fontColor(this.p().text)
             Text(L(this.lang, '由内核按路由模式解释国内直连规则；是否生效取决于当前内核与配置。', 'The core interprets domestic direct rules according to routing mode. Effectiveness depends on the running core and profile.'))
@@ -1272,7 +1293,7 @@ export struct SettingsPage {
         Text(L(this.lang, 'TUN 能力说明：应用会按要求调用内核重载，但 HarmonyOS PC / 2in1 真机的 TUN 授权、虚拟网卡与降级行为尚未在本次适配中实机验证；如系统不支持，将显示内核真实返回的错误，而非标记为已生效。', 'TUN capability note: Apply requests a core reload as appropriate, but TUN authorization, virtual adapter behavior and fallback on real HarmonyOS PC / 2in1 hardware have not been verified in this adaptation. If the OS does not support it, the real core error is shown instead of claiming success.'))
           .fontSize(this.fs(11)).fontColor(this.p().muted).lineHeight(this.fs(17))
       }
-      Text(L(this.lang, '当前 TUN 仅确认 IPv4；IPv6 与局域网共享未开放，避免绕过分流或暴露本机代理端口。', 'TUN currently supports confirmed IPv4 only. IPv6 and LAN sharing remain disabled to avoid bypassing routing or exposing the local listener.')).fontSize(this.fs(12)).fontColor(this.p().muted)
+      Text(L(this.lang, 'IPv6 默认关闭。双栈路由取决于系统和网络，局域网共享仍关闭。', 'IPv6 is off by default. Dual-stack routing depends on the OS and network. LAN sharing remains disabled.')).fontSize(this.fs(12)).fontColor(this.p().muted)
       this.cardDivider()
       Row({ space: 16 }) {
         Text(L(this.lang, '切换节点后自动检测 IP', 'Check IP after switching nodes'))
